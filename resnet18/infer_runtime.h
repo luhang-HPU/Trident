@@ -12,6 +12,8 @@
 #include <memory>
 #include <mutex>
 
+class ResNet18FunctionalRelu;
+
 struct PoseidonRuntime
 {
     poseidon::PoseidonContext context;
@@ -25,6 +27,9 @@ struct PoseidonRuntime
     poseidon::Decryptor decryptor;
     poseidon::BootstrapConfig bootstrap_config;
     std::unique_ptr<poseidon::EvalModPoly> single22_poly;
+    std::shared_ptr<ResNet18FunctionalRelu> functional_relu;
+    unsigned functional_sites = 0;
+    std::size_t functional_pack_calls = 0;
     // EvalMod changes the evaluator's min_scale; serialize this new backend.
     std::shared_ptr<std::mutex> bootstrap_mutex = std::make_shared<std::mutex>();
     double scale = 0.0;

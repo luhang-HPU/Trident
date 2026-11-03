@@ -1,4 +1,5 @@
 #include "infer_config.h"
+#include "functional_options.h"
 #include "parameter_loader.h"
 #include "plain_cnn.h"
 
@@ -34,6 +35,7 @@ enum class StemPoolMode
 {
     cerr << "Usage: " << argv0 << " START_IMAGE_ID END_IMAGE_ID [avgpool|maxpool]"
          << " [--relu=composite|chebyshev471]"
+         << " [--functional-relu] [--functional-degree 15|31] [--functional-bound B]"
          << endl;
     exit(1);
 }
@@ -120,15 +122,15 @@ struct PlainInferenceState
 
 PlainTensor checked_plain_relu(const PlainTensor &input, const ReluConfig &config, ostream &log)
 {
-    if (config.use_chebyshev)
+    if (config.use_chebyshev || config.functional_fit)
     {
         const auto range = minmax_element(input.values.begin(), input.values.end());
         const size_t outside = count_if(input.values.begin(), input.values.end(),
-            [](double x) { return !isfinite(x) || x < -1.0 || x > 1.0; });
-        log << "chebyshev_relu_input: min=" << *range.first << ", max=" << *range.second
+            [&](double x) { return !isfinite(x) || std::abs(x) > config.functional_bound; });
+        log << relu_mode_name(config) << "_relu_input: min=" << *range.first << ", max=" << *range.second
             << ", outside_approximation_interval=" << outside << '\n';
         if (outside != 0)
-            throw runtime_error("Chebyshev ReLU input is outside [-1,1]; inspect activation ranges");
+            throw runtime_error("ReLU input is outside the declared approximation bound; inspect activation ranges");
     }
     PlainTensor output = plain_polynomial_relu_reference(input, config);
     for (double x : output.values)
@@ -254,13 +256,16 @@ vector<double> run_plain_resnet18_for_image(size_t image_id, const ModelWeights 
 }
 
 void run_plain_resnet18(size_t start_image_id, size_t end_image_id,
-                        StemPoolMode stem_pool_mode, bool use_chebyshev)
+                        StemPoolMode stem_pool_mode, const ResNet18RunOptions &options)
 {
+    const bool use_chebyshev = options.use_chebyshev_relu;
     const ReluConfig relu_config = default_relu_config(
-        default_poseidon_plan(3, use_chebyshev), use_chebyshev);
+        options.functional_relu ? functional_poseidon_plan(options.dnum,
+            options.functional_degree, options.functional_bound) : default_poseidon_plan(3, use_chebyshev), use_chebyshev);
     fs::create_directories(result_dir());
     const string run_timestamp = make_run_timestamp();
-    const string mode_suffix = use_chebyshev ? "_chebyshev471" : "";
+    const string mode_suffix = options.functional_relu
+        ? "_functional_d" + to_string(options.functional_degree) : (use_chebyshev ? "_chebyshev471" : "");
     const fs::path summary_path =
         result_dir() / ("resnet18_plain" + mode_suffix + "_label_" + to_string(start_image_id) + "_" +
                         to_string(end_image_id) + "_" + run_timestamp + ".txt");
@@ -274,6 +279,9 @@ void run_plain_resnet18(size_t start_image_id, size_t end_image_id,
     cout << "stem pool mode: " << stem_pool_mode_name(stem_pool_mode) << endl;
     cout << "ReLU mode: " << relu_mode_name(relu_config) << endl;
     summary << "relu_mode: " << relu_mode_name(relu_config) << '\n';
+    if (options.functional_relu)
+        summary << "functional_degree=" << options.functional_degree
+                << ", bound=" << options.functional_bound << '\n';
     ModelWeights weights = load_resnet18_parameters();
 
     size_t correct = 0;
@@ -350,19 +358,21 @@ int main(int argc, char **argv)
             throw invalid_argument("start_image_id must be <= end_image_id");
         }
         StemPoolMode stem_pool_mode = StemPoolMode::AvgPool;
-        bool use_chebyshev = false;
+        ResNet18RunOptions options;
         for (int i = 3; i < argc; ++i)
         {
             const string argument(argv[i]);
+            if (consume_functional_option(argument, i, argc, argv, options)) continue;
             if (argument == "--relu=chebyshev471")
-                use_chebyshev = true;
+                options.use_chebyshev_relu = true;
             else if (argument == "--relu=composite")
-                use_chebyshev = false;
+                options.use_chebyshev_relu = false;
             else
                 stem_pool_mode = parse_stem_pool_mode(argv[i]);
         }
 
-        run_plain_resnet18(start_image_id, end_image_id, stem_pool_mode, use_chebyshev);
+        validate_functional_options(options);
+        run_plain_resnet18(start_image_id, end_image_id, stem_pool_mode, options);
         return 0;
     }
     catch (const exception &ex)

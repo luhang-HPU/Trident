@@ -1,4 +1,5 @@
 #include "infer.h"
+#include "functional_options.h"
 
 #include <cstdlib>
 #include <exception>
@@ -15,6 +16,7 @@ namespace
                  " [--relu=composite|chebyshev471]"
                  " [--bootstrap=legacy|single22]"
                  " [--conv-plaintext-cache-mb=N]"
+                 " [--functional-relu] [--functional-degree 15|31] [--functional-bound B]"
               << std::endl;
     std::exit(1);
 }
@@ -26,7 +28,7 @@ size_t parse_image_id(const char *value, const char *name)
         const std::string text(value);
         size_t parsed = 0;
         const unsigned long long result = std::stoull(text, &parsed, 10);
-        if (parsed != text.size())
+        if (text.empty() || text.front() == '-' || parsed != text.size())
         {
             throw std::invalid_argument("trailing characters");
         }
@@ -79,6 +81,7 @@ int main(int argc, char **argv)
         for (int index = 3; index < argc; ++index)
         {
             const std::string argument(argv[index]);
+            if (consume_functional_option(argument, index, argc, argv, options)) continue;
             if (argument == "--inference-only")
             {
                 options.inference_only = true;
@@ -116,6 +119,7 @@ int main(int argc, char **argv)
             throw std::invalid_argument("start_image_id must be <= end_image_id");
         }
 
+        validate_functional_options(options);
         ResNet_imagenet_sparse(start_image_id, end_image_id, options);
         return 0;
     }

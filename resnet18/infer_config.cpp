@@ -2,6 +2,7 @@
 #include "chebyshev_relu.h"
 
 #include <stdexcept>
+#include <cmath>
 
 namespace fs = std::filesystem;
 
@@ -78,12 +79,40 @@ PoseidonInferPlan default_poseidon_plan(std::size_t dnum, bool use_chebyshev,
     return plan;
 }
 
+PoseidonInferPlan functional_poseidon_plan(std::size_t dnum, unsigned degree, double bound)
+{
+    PoseidonInferPlan plan;
+    plan.functional_relu = true;
+    plan.secret_hamming_weight = 32;
+    plan.dnum = dnum;
+    plan.functional_plan.transform_depth = 2;
+    plan.functional_plan.extra_output_levels = 2;
+    plan.functional_plan.harmonic_degree = degree;
+    plan.functional_plan.bound = bound;
+    plan.functional_plan.validate();
+    plan.compute_prime_count = plan.functional_plan.output_level();
+    plan.boot_level = plan.functional_plan.transform_depth + plan.functional_plan.nonlinear_depth();
+    plan.logq_chain = plan.functional_plan.modulus_bits();
+    (void)logp_chain(plan.logq_chain.size(), dnum);
+    return plan;
+}
+
 ReluConfig default_relu_config(const PoseidonInferPlan &plan, bool use_chebyshev)
 {
     ReluConfig relu_config;
     relu_config.use_chebyshev = use_chebyshev;
     relu_config.use_single22_bootstrap = plan.use_single22_bootstrap;
     relu_config.scalingfactor = plan.log_scale;
+    if (plan.functional_relu)
+    {
+        if (use_chebyshev || plan.use_single22_bootstrap)
+            throw std::invalid_argument("functional ReLU cannot be combined with a legacy activation backend");
+        relu_config.functional_fit = std::make_shared<trident::FrozenRelu>(trident::FrozenRelu::load(
+            resnet18_root().parent_path() / "resnet20/functional_params" /
+            ("relu_d" + std::to_string(plan.functional_plan.harmonic_degree) + ".txt")));
+        relu_config.functional_bound = plan.functional_plan.bound;
+        return relu_config;
+    }
     if (use_chebyshev)
     {
         // Prepare once before ciphertext timing; no external coefficient files.
@@ -106,11 +135,19 @@ ReluConfig default_relu_config(const PoseidonInferPlan &plan, bool use_chebyshev
 
 const char *relu_mode_name(const ReluConfig &config)
 {
+    if (config.functional_fit) return "functional";
     return config.use_chebyshev ? "chebyshev471" : "composite";
 }
 
 double configured_relu_plain(double input, const ReluConfig &config)
 {
+    if (config.functional_fit)
+    {
+        if (!std::isfinite(input) || std::abs(input) > config.functional_bound)
+            throw std::runtime_error("reference activation exceeds declared functional bound: " +
+                std::to_string(input) + " (bound=" + std::to_string(config.functional_bound) + ")");
+        return config.functional_fit->evaluate(input, config.functional_bound);
+    }
     if (config.use_chebyshev)
         return chebyshev_relu_plain(input);
     return approximate_relu_plain(input, config.deg, config.alpha, config.tree, config.scaled_val);

@@ -8,6 +8,8 @@
 #include "infer_config.h"
 #include "infer_runtime.h"
 #include "final_logits.h"
+#include "functional_relu.h"
+#include "functional_options.h"
 #include "parallel_utils.h"
 #include "parameter_loader.h"
 #include "plain_cnn.h"
@@ -2712,6 +2714,30 @@ MultiplexedCipherGroup multiplexed_channel_bootstrap_then_relu(
     bool preserve_full_bootstrap_output = false)
 {
     resnet18_timing::ScopedEncryptedInferenceOperation inference_timer;
+    if (runtime.functional_relu)
+    {
+        if (mock_options.mock_relu || mock_options.mock_bootstrap)
+            throw invalid_argument("functional ReLU does not support mock execution");
+        const unsigned site = runtime.functional_sites++;
+        log_multiplexed_group_cipher_state(label + " functional input", input, runtime);
+        MultiplexedCipherGroup output = input;
+        const auto start = chrono::steady_clock::now();
+        output.packs = runtime.functional_relu->evaluate(input.packs,
+            runtime.relin_keys, runtime.galois_keys,
+            [&](size_t pack, unsigned input_level, double ms) {
+                resnet18_progress_log() << "functional_relu site=" << site
+                    << " label=" << label << " pack=" << pack << "/" << input.packs.size()
+                    << " input_level=" << input_level
+                    << " output_level=" << runtime.functional_relu->plan().output_level()
+                    << " time_ms=" << ms << endl;
+            });
+        runtime.functional_pack_calls += input.packs.size();
+        resnet18_progress_log() << "functional_relu_site_done site=" << site
+            << " packs=" << output.packs.size() << " time_ms="
+            << chrono::duration<double, milli>(chrono::steady_clock::now() - start).count() << endl;
+        log_multiplexed_group_cipher_state(label + " functional output", output, runtime);
+        return output;
+    }
     MultiplexedCipherGroup relu_input = input;
     if (bootstrap_before_relu)
     {
@@ -4283,10 +4309,10 @@ void prepare_resnet18_evaluation_keys(PoseidonRuntime &runtime, ofstream &output
 
     const vector<int> network_steps =
         resnet18_network_direct_rotation_steps(runtime.slot_count);
-    const vector<int> bootstrap_steps = runtime.single22_poly
+    const vector<int> bootstrap_steps = runtime.functional_relu ? runtime.functional_relu->rotations() : (runtime.single22_poly
         ? single22_bootstrap_rotation_steps(runtime.context.parameters_literal()->log_n())
         : bootstrap_direct_rotation_steps(
-              runtime.context.parameters_literal()->log_slots(), runtime.slot_count);
+              runtime.context.parameters_literal()->log_slots(), runtime.slot_count));
     set<int> merged_steps(network_steps.begin(), network_steps.end());
     merged_steps.insert(bootstrap_steps.begin(), bootstrap_steps.end());
     // Retain the complete signed power-of-two basis as a compatibility
@@ -4343,21 +4369,27 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
     // Measure the complete inference run, including configuration, Poseidon context
     // construction, evaluation-key generation, input processing, and all images.
     const auto all_time_start = chrono::steady_clock::now();
-    const PoseidonInferPlan plan = default_poseidon_plan(
-        options.dnum, options.use_chebyshev_relu, options.use_single22_bootstrap);
+    validate_functional_options(options);
+    const PoseidonInferPlan plan = options.functional_relu
+        ? functional_poseidon_plan(options.dnum, options.functional_degree, options.functional_bound)
+        : default_poseidon_plan(options.dnum, options.use_chebyshev_relu, options.use_single22_bootstrap);
     resnet18_execution::set_inference_only(options.inference_only);
     const size_t image_value_count =
         static_cast<size_t>(kImageNetInputHeight * kImageNetInputWidth * kImageNetInputChannels);
     const string run_timestamp = make_run_timestamp();
     ReluConfig relu_config = default_relu_config(plan, options.use_chebyshev_relu);
-    const size_t relu_input_level = post_bootstrap_relu_input_level(relu_config);
+    const size_t relu_input_level = options.functional_relu ? plan.functional_plan.transform_depth
+        : post_bootstrap_relu_input_level(relu_config);
     const MockExecutionOptions mock_options = read_mock_execution_options();
+    if (options.functional_relu && (mock_options.mock_relu || mock_options.mock_bootstrap))
+        throw invalid_argument("functional ReLU requires real encrypted execution; unset RESNET18_MOCK_RELU/BOOTSTRAP");
 
     fs::create_directories(result_dir());
     const fs::path run_result_path =
         result_dir() / (string(kResNet18ResultPrefix) +
                         (options.use_chebyshev_relu ? "_chebyshev471" : "") +
                         (options.use_single22_bootstrap ? "_single22" : "") +
+                        (options.functional_relu ? "_functional_d" + to_string(options.functional_degree) : "") +
                         "_run_" + to_string(start_image_id) +
                         "_" + to_string(end_image_id) + "_" + run_timestamp + ".txt");
     ofstream out_log(run_result_path);
@@ -4369,11 +4401,25 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
 
     resnet18_progress_log() << "Setting Poseidon Parameters" << endl;
     PoseidonRuntime runtime = make_poseidon_runtime(plan, false);
+    if (options.functional_relu)
+    {
+        runtime.functional_relu = make_shared<ResNet18FunctionalRelu>(runtime.context,
+            plan.functional_plan, *relu_config.functional_fit,
+            resnet18_root().parent_path() / "resnet20/functional_params/carrier_k12_d31.txt",
+            resnet18_parallel_thread_count(32));
+        out_log << "functional_config: logN=" << plan.logN << " H=" << plan.secret_hamming_weight
+            << " degree=" << options.functional_degree << " bound=" << options.functional_bound
+            << " phase=" << relu_config.functional_fit->phase
+            << " dft_depth=" << plan.functional_plan.transform_depth
+            << " nonlinear_depth=" << plan.functional_plan.nonlinear_depth()
+            << " output_level=" << plan.functional_plan.output_level()
+            << " security_profile=unassessed workers=private_evaluator_and_encoder\n";
+    }
     resnet18_progress_log() << "Poseidon slot count: " << runtime.slot_count << endl;
     resnet18_progress_log() << "Poseidon scale: " << runtime.scale << endl;
     resnet18_progress_log()
         << "Poseidon modulus config: Q=1x45 + " << plan.compute_prime_count
-        << "x40 + 14x45 (" << plan.logq_chain.size() << " primes, "
+        << "x40 + " << plan.boot_level << "x45 (" << plan.logq_chain.size() << " primes, "
         << accumulate(plan.logq_chain.begin(), plan.logq_chain.end(), size_t{0}) << " bits)"
         << ", P=" << logp_chain(plan.logq_chain.size(), plan.dnum).size()
         << "x51, dnum=" << plan.dnum << endl;
@@ -4384,17 +4430,17 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
         << runtime.bootstrap_config.output_scaling_log << " bits" << endl;
     resnet18_progress_log() << "ImageNet input values: " << image_value_count << endl;
     resnet18_progress_log() << "ReLU mode: " << relu_mode_name(relu_config)
-                            << ", levels=" << (relu_config.use_chebyshev ? 10 : 14)
+                            << ", levels=" << (options.functional_relu ? plan.functional_plan.nonlinear_depth() : (relu_config.use_chebyshev ? 10 : 14))
                             << ", post_bootstrap_input_level=" << relu_input_level << endl;
     resnet18_progress_log() << "Bootstrap backend: "
-        << (options.use_single22_bootstrap
+        << (options.functional_relu ? "functional, StC -> ModRaise -> CtS -> carrier -> harmonic" : (options.use_single22_bootstrap
             ? "single22, API=bootstrap_real, EvalMod_degree=22, K=12, double_angle=3, R=32, coefficients=full, evaluator_calls=serialized"
-            : "legacy, API=bootstrap(BootstrapConfig)") << endl;
+            : "legacy, API=bootstrap(BootstrapConfig)")) << endl;
 
     out_log << "run_start: start_image_id=" << start_image_id
             << ", end_image_id=" << end_image_id
             << ", dnum=" << plan.dnum
-            << ", q_config=1x45+" << plan.compute_prime_count << "x40+14x45"
+            << ", q_config=1x45+" << plan.compute_prime_count << "x40+" << plan.boot_level << "x45"
             << ", p_count="
             << logp_chain(plan.logq_chain.size(), plan.dnum).size()
             << ", p_prime_bits=51"
@@ -4404,8 +4450,8 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
             << runtime.bootstrap_config.output_scaling_log
             << ", plain_relu_reference=homomorphic_polynomial"
             << ", relu_mode=" << relu_mode_name(relu_config)
-            << ", bootstrap_backend=" << (options.use_single22_bootstrap ? "single22" : "legacy")
-            << ", relu_levels=" << (relu_config.use_chebyshev ? 10 : 14)
+            << ", bootstrap_backend=" << (options.functional_relu ? "functional" : (options.use_single22_bootstrap ? "single22" : "legacy"))
+            << ", relu_levels=" << (options.functional_relu ? plan.functional_plan.nonlinear_depth() : (relu_config.use_chebyshev ? 10 : 14))
             << ", mock_relu=" << (mock_options.mock_relu ? 1 : 0)
             << ", mock_bootstrap=" << (mock_options.mock_bootstrap ? 1 : 0)
             << ", inference_only=" << (options.inference_only ? 1 : 0)
@@ -4473,6 +4519,8 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
 
     for (size_t image_id = start_image_id; image_id <= end_image_id; ++image_id)
     {
+        runtime.functional_sites = 0;
+        runtime.functional_pack_calls = 0;
         const auto image_time_start = chrono::high_resolution_clock::now();
         out_log << "image_start: " << image_id << '\n';
         out_log.flush();
@@ -4678,9 +4726,11 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
             output << "stem BN all max_abs_error: " << stem_bn_all_max_abs_error << '\n';
             resnet18_progress_log() << "stem BN all max_abs_error: " << stem_bn_all_max_abs_error << endl;
 
-            output << "stem multiplexed k=1: homomorphic ReLU evaluation (first ReLU, no bootstrap)\n";
+            output << "stem multiplexed k=1: " << (options.functional_relu
+                ? "functional bootstrap + ReLU" : "homomorphic ReLU (first ReLU, no bootstrap)") << '\n';
             resnet18_progress_log()
-                << "stem multiplexed k=1 homomorphic ReLU evaluation (first ReLU, no bootstrap)" << endl;
+                << "stem multiplexed k=1 " << (options.functional_relu
+                    ? "functional bootstrap + ReLU" : "homomorphic ReLU (first ReLU, no bootstrap)") << endl;
             const auto stem_relu_time_start = chrono::steady_clock::now();
             MultiplexedCipherGroup stem_relu_multiplex_k1_group =
                 multiplexed_channel_bootstrap_then_relu(stem_bn_multiplex_k1_group, plan.logN, relu_config, runtime, "stem ReLU", false, mock_options);
@@ -6154,6 +6204,20 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                                 plain_head_logits.at(static_cast<size_t>(i))));
                 }
                 plain_head_predicted_label = argmax_index(plain_head_logits);
+                if (options.functional_relu)
+                {
+                    auto sorted_logits = plain_head_logits;
+                    sort(sorted_logits.begin(), sorted_logits.end(), greater<double>());
+                    const double margin = sorted_logits[0] - sorted_logits[1];
+                    output << "functional_reference: activation=frozen_trigonometric"
+                        << " max_logit_error=" << head_logits_max_abs_error
+                        << " reference_margin=" << margin << '\n';
+                    if (!isfinite(head_logits_max_abs_error) || head_logits_max_abs_error > 1e-2)
+                        throw runtime_error("functional ResNet18 exceeds the 1e-2 logit error target");
+                    if (margin > 2 * head_logits_max_abs_error &&
+                        plain_head_predicted_label != encrypted_predicted_label)
+                        throw runtime_error("functional ResNet18 prediction mismatch outside error margin");
+                }
                 dump_logit_decision_summary(
                     plain_head_logits, decrypted_head_logits_complex, image_label,
                     plain_head_predicted_label, encrypted_predicted_label, output);
@@ -6177,6 +6241,13 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
             }
         }
 
+        if (options.functional_relu)
+        {
+            output << "functional_summary: sites=" << runtime.functional_sites
+                << " pack_calls=" << runtime.functional_pack_calls << '\n';
+            if (runtime.functional_sites != 17 || runtime.functional_pack_calls != 92)
+                throw runtime_error("functional ResNet18 did not execute 17 sites / 92 pack calls");
+        }
         const long long encrypted_inference_time_ms =
             encrypted_inference_timer.elapsed_milliseconds();
         const size_t encrypted_inference_operation_count =

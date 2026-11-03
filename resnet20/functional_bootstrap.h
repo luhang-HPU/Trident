@@ -27,9 +27,11 @@ struct FunctionalBootstrapPlan {
     unsigned carrier_degree = 31;
     unsigned doublings = 3;
     unsigned carrier_bound = 12;
+    // Extra application budget, e.g. ResNet18 pooling and scale alignment.
+    unsigned extra_output_levels = 0;
     double bound = 1;
     double application_scale = 1099511627776.0; // 2^40
-    unsigned output_level() const { return 2 + transform_depth; }
+    unsigned output_level() const { return 2 + transform_depth + extra_output_levels; }
     unsigned nonlinear_depth() const;
     unsigned max_level() const { return output_level() + transform_depth + nonlinear_depth(); }
     std::vector<std::uint32_t> modulus_bits() const;
@@ -47,6 +49,12 @@ public:
     void evaluate(const poseidon::Ciphertext& input, poseidon::Ciphertext& output,
         poseidon::EvaluatorCkksBase& evaluator, const poseidon::RelinKeys& relin,
         const poseidon::GaloisKeys& rotations,
+        const FunctionalObserver& observer = {}) const;
+    // The prepared matrices are immutable; parallel callers supply their own
+    // evaluator and encoder because polynomial evaluation changes min_scale.
+    void evaluate_with_encoder(const poseidon::Ciphertext& input, poseidon::Ciphertext& output,
+        poseidon::EvaluatorCkksBase& evaluator, poseidon::CKKSEncoder& encoder,
+        const poseidon::RelinKeys& relin, const poseidon::GaloisKeys& rotations,
         const FunctionalObserver& observer = {}) const;
     const FunctionalBootstrapPlan& plan() const { return plan_; }
     const FrozenRelu& approximation() const { return approximation_; }

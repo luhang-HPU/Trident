@@ -67,6 +67,7 @@ unsigned FunctionalBootstrapPlan::nonlinear_depth() const {
 }
 void FunctionalBootstrapPlan::validate() const {
     require(transform_depth >= 2 && transform_depth <= 3, "supported DFT depths are 2 and 3");
+    require(extra_output_levels <= 16, "unsupported extra application level budget");
     require(harmonic_degree == 15 || harmonic_degree == 31, "unsupported harmonic degree");
     require(carrier_degree == 31 && doublings == 3 && carrier_bound == 12,
         "carrier requires degree31, K12 and three squarings");
@@ -166,6 +167,12 @@ std::vector<int> PreparedFunctionalBootstrap::rotations() const {
 void PreparedFunctionalBootstrap::evaluate(const Ciphertext& input, Ciphertext& output,
     EvaluatorCkksBase& evaluator, const RelinKeys& relin, const GaloisKeys& rotations,
     const FunctionalObserver& observer) const {
+    evaluate_with_encoder(input, output, evaluator, encoder_, relin, rotations, observer);
+}
+
+void PreparedFunctionalBootstrap::evaluate_with_encoder(const Ciphertext& input, Ciphertext& output,
+    EvaluatorCkksBase& evaluator, CKKSEncoder& encoder, const RelinKeys& relin,
+    const GaloisKeys& rotations, const FunctionalObserver& observer) const {
     require(input.size() == 2 && input.is_ntt_form() && input.level() >= plan_.transform_depth,
         "invalid functional bootstrap input");
     const auto input_context = context_.crt_context()->get_context_data(input.parms_id());
@@ -178,7 +185,7 @@ void PreparedFunctionalBootstrap::evaluate(const Ciphertext& input, Ciphertext& 
     check_level(value, 0, plan_.application_scale, "StC");
     observe("stc", value);
     const double q0 = static_cast<double>(context_.parameters_literal()->q().front().value());
-    Bootstrapper raiser(context_, evaluator, encoder_, context_.parameters_literal()->log_slots(),
+    Bootstrapper raiser(context_, evaluator, encoder, context_.parameters_literal()->log_slots(),
         plan_.carrier_bound, plan_.application_scale, plan_.application_scale);
     Ciphertext raised;
     raiser.mod_raise(value, raised);
@@ -191,7 +198,7 @@ void PreparedFunctionalBootstrap::evaluate(const Ciphertext& input, Ciphertext& 
     const auto cts_level = plan_.max_level() - plan_.transform_depth;
     check_level(value, cts_level, q0, "CtS");
     observe("cts", value);
-    run_polynomial(carrier_, value, value, q0, evaluator, relin, encoder_);
+    run_polynomial(carrier_, value, value, q0, evaluator, relin, encoder);
     check_level(value, cts_level - polynomial_depth(plan_.carrier_degree), q0, "carrier");
     observe("carrier", value);
     for (unsigned j = 0; j < plan_.doublings; ++j) {
@@ -199,7 +206,7 @@ void PreparedFunctionalBootstrap::evaluate(const Ciphertext& input, Ciphertext& 
         evaluator.rescale_dynamic(value, value, q0);
     }
     observe("periodic", value);
-    run_polynomial(harmonic_, value, value, plan_.application_scale, evaluator, relin, encoder_);
+    run_polynomial(harmonic_, value, value, plan_.application_scale, evaluator, relin, encoder);
     evaluator.conjugate(value, rotations, conjugated);
     evaluator.add(value, conjugated, value);
     check_level(value, plan_.output_level(), plan_.application_scale, "output");

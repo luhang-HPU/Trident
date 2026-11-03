@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.12)
 
+# Reuse the frozen circuit and assets without building the ResNet20 executable.
+if(NOT TARGET trident_functional_bootstrap)
+  add_library(trident_functional_bootstrap STATIC ../resnet20/functional_bootstrap.cpp)
+  target_link_libraries(trident_functional_bootstrap PUBLIC poseidon_shared)
+  target_include_directories(trident_functional_bootstrap PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../resnet20)
+endif()
+
 add_library(
   resnet18_inference STATIC
   infer_config.cpp
@@ -12,6 +19,7 @@ add_library(
   encrypted_group_ops.cpp
   relu_approx.cpp
   chebyshev_relu.cpp
+  functional_relu.cpp
   encrypted_ops.cpp
   plain_cnn.cpp
 )
@@ -21,7 +29,7 @@ target_include_directories(
   PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR})
 
-target_link_libraries(resnet18_inference PUBLIC poseidon_shared)
+target_link_libraries(resnet18_inference PUBLIC poseidon_shared trident_functional_bootstrap)
 
 add_executable(resnet18 resnet18.cpp)
 target_link_libraries(resnet18 PRIVATE resnet18_inference)
@@ -50,9 +58,15 @@ target_include_directories(
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR})
 
-target_link_libraries(resnet18_plain poseidon_shared)
+target_link_libraries(resnet18_plain poseidon_shared trident_functional_bootstrap)
 
 if(BUILD_TESTING)
+  add_executable(resnet18_functional_relu_test test_functional_relu.cpp)
+  target_link_libraries(resnet18_functional_relu_test PRIVATE resnet18_inference)
+  foreach(degree 15 31)
+    add_test(NAME resnet18_functional_d${degree} COMMAND resnet18_functional_relu_test 10 ${degree})
+  endforeach()
+  add_test(NAME resnet18_functional_d31_dnum3 COMMAND resnet18_functional_relu_test 10 31 2 3)
   add_executable(resnet18_chebyshev_relu_test test_chebyshev_relu.cpp)
   target_include_directories(resnet18_chebyshev_relu_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(resnet18_chebyshev_relu_test resnet18_inference)

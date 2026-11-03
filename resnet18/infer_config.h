@@ -1,10 +1,12 @@
 #pragma once
 
 #include "relu_approx.h"
+#include "functional_bootstrap.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <vector>
 
 constexpr std::size_t kResNet18LayerNum = 18;
@@ -30,6 +32,8 @@ constexpr std::size_t kResNet18BootstrapPrimeCount = 14;
 
 struct ReluConfig
 {
+    std::shared_ptr<const trident::FrozenRelu> functional_fit;
+    double functional_bound = 1.0;
     bool use_chebyshev = false;
     bool use_single22_bootstrap = false;
     long comp_no = 0;
@@ -42,6 +46,9 @@ struct ReluConfig
 
 struct PoseidonInferPlan
 {
+    bool functional_relu = false;
+    unsigned secret_hamming_weight = 5;
+    trident::FunctionalBootstrapPlan functional_plan;
     bool use_single22_bootstrap = false;
     double boundary = kResNet18Boundary;
     long logN = 16;
@@ -65,6 +72,8 @@ std::vector<std::uint32_t> logq_chain(
 std::vector<std::uint32_t> logp_chain(std::size_t q_count, std::size_t dnum);
 PoseidonInferPlan default_poseidon_plan(std::size_t dnum = 3, bool use_chebyshev = false,
                                       bool use_single22_bootstrap = false);
+PoseidonInferPlan functional_poseidon_plan(std::size_t dnum = 3, unsigned degree = 31,
+                                         double bound = 1.0);
 ReluConfig default_relu_config(const PoseidonInferPlan &plan, bool use_chebyshev = false);
 const char *relu_mode_name(const ReluConfig &config);
 double configured_relu_plain(double input, const ReluConfig &config);

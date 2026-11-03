@@ -6,6 +6,70 @@
 完整的密文布局、同态算子、Bootstrap、模数链和逐层执行说明见
 [`ENCRYPTED_INFERENCE.md`](ENCRYPTED_INFERENCE.md)。
 
+## 融合 ReLU Bootstrap（实验实现）
+
+`--functional-relu` 将全部 17 个激活位置（包括 stem）改为
+`StC → ModRaise → CtS → degree-31 carrier → 三次平方 → D15/D31 harmonic → real projection`。
+沿用当前 N=65536、32768 槽、每密文两个 page 的布局，一张图片共执行
+92 次单密文融合激活（stem 32 次，Layer1/2/3/4 分别为 32/16/8/4 次）。
+卷积、projection shortcut、average pool 和 FC 继续使用现有实现。
+
+| 配置 | Q 位宽，从底部起 | Q 数量 | 输出 level |
+| --- | --- | --- | --- |
+| D31（融合模式默认） | 45 + 6×40 + 15×45 | 22 | 6 |
+| D15 | 45 + 6×40 + 14×45 | 21 | 6 |
+
+scale=2^40，输入/BN 单位仍为原特征除以 20。保留 level 6，支持 stem 后的
+pool（1）+ compact conv（2）+ scale alignment（1）+ StC（2）；普通 compact
+conv 路径可再丢弃一个富余 level。分类头沿用 level 6 → pool/drop → 2 → FC → 1。
+scale 对齐执行真实 multiply/rescale，不通过改 scale 元数据代替运算。
+P 按原来的 dnum=3/4 规则生成，例如 D31、dnum=4 为 6×51 bit。
+融合模式使用 H=32；当前参数未完成安全强度评估。
+
+融合电路和冻结系数复用 `../resnet20/functional_bootstrap.*` 与
+`../resnet20/functional_params/`，它们是独立实现，不是论文作者源码导出物。
+DFT 明文共享，每个融合 worker 使用独立 evaluator/encoder；所需 DFT 直接旋转密钥
+与网络旋转密钥在第一张图片前统一生成。`RESNET18_THREADS` 控制 pack 并行数。
+
+在 Poseidon 仓库根目录使用已有构建缓存：
+
+```bash
+cmake -S . -B build-cpu-hoist -DPOSEIDON_BUILD_TRIDENT_RESNET18=ON -DBUILD_TESTING=ON
+cmake --build build-cpu-hoist --target resnet18 resnet18_plain resnet18_functional_relu_test -j4
+ctest --test-dir build-cpu-hoist -R '^resnet18_functional_' --output-on-failure
+
+# 先运行同近似的明文网络，检查各激活范围，再运行密态验证。
+build-cpu-hoist/bin/resnet18_plain 0 0 --functional-relu
+RESNET18_THREADS=8 build-cpu-hoist/bin/resnet18 0 0 4 --functional-relu
+
+# D15 或不同的全网范围契约；范围必须用独立校准集确定。
+build-cpu-hoist/bin/resnet18_plain 0 0 --functional-degree 15 --functional-bound 1
+
+# 小 N 自动测试不代表密码学安全；下面使用生产 N 做组件验证。
+build-cpu-hoist/bin/resnet18_functional_relu_test 16 31 2
+```
+
+默认全网 bound b=1，计算 `b*p(z/b)`；尚无逐位置校准表。
+验证模式会拒绝越界的明文参考输入。精度应比较相同 average-pool 网络的精确 ReLU、
+冻结近似明文和密文结果，不能从 ResNet20 准确率推断 ImageNet 准确率。
+`--inference-only` 跳过中间明文/解密检查，沿用本目录现有的最终 logits 解密验证，
+最终验证时间不计入密态算子计时。融合模式拒绝 mock、chebyshev471 和 single22 组合。
+N=32768 的 page 与多密文分类头适配不包含在本版中。
+
+2026-11-03 验证记录：3 项融合 CTest 与 9 项已有回归检查通过；N=65536 的
+D15/D31 双 pack、双 worker 连续两轮组件检查通过。D31、b=1、dnum=4 的图片 0
+完整密态链通过，17 个位置/92 次单密文调用均输出 level 6，池化输出 level 2，
+FC 输出 level 1；密文及冻结近似明文均预测 65（标签 65），最终 logits 最大偏差
+7.9686e-5，参考 top-2 margin 为 1.35231。此单图结果不代表 ImageNet 全量准确率。
+D15 的同图明文预测为 761，需进一步校准精度。
+
+本次验证设置 `RESNET18_THREADS=8`、`RESNET18_PREP_THREADS=8`，各算子的实际并行数
+受 pack 等工作项数量限制。密态算子累计计时 2662533 ms
+（44.38 分钟），进程墙钟 56:20.64，峰值 RSS 143.74 GiB；矩阵准备、密钥生成和
+验证等成本与算子计时分开。这是单次诊断运行，没有给出相对旧版的受控加速比。
+逐 pack 层数、误差、时间和复现清单见
+[`test-results/resnet18-functional-20261103/`](../../test-results/resnet18-functional-20261103/full-network-summary.json)。
+
 ## Build
 
 ```bash
@@ -45,7 +109,8 @@ ImageNet input -> 147 ciphertext im2col patches
 
 默认验证模式会在各层同步计算明文参考结果，记录密文明文误差、模数链、耗时、
 真实标签和最终预测标签。`--inference-only` 会保留最终加密 logits，但跳过明文网络、
-中间 decrypt/decode、Bootstrap 自检以及最终解密预测。密态推理日志写入
+中间 decrypt/decode 和 Bootstrap 自检；最终仍解密 logits 验证预测，验证时间不计入
+密态算子计时。密态推理日志写入
 `resnet18/result/`。
 
 FC 的 1511 条 BSGS 对角明文和 bias 会在进入图片循环前编码一次并复用，约占
