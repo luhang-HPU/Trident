@@ -72,7 +72,7 @@ void normalize_bootstrap_output_scale(Ciphertext &cipher,
     }
 
     const double target_scale = bootstrapper.context->parameters_literal()->scale();
-    if (poseidon::util::are_approximate<double>(cipher.scale(), target_scale))
+    if (poseidon::util::is_approximate<double>(cipher.scale(), target_scale))
     {
         return;
     }
@@ -98,7 +98,7 @@ void normalize_bootstrap_output_scale(Ciphertext &cipher,
     bootstrapper.evaluator->multiply_const(cipher, 1.0, plain_scale, normalized,
                                            *bootstrapper.encoder);
     bootstrapper.evaluator->rescale(normalized, normalized);
-    if (!poseidon::util::are_approximate<double>(normalized.scale(), target_scale))
+    if (!poseidon::util::is_approximate<double>(normalized.scale(), target_scale))
     {
         throw std::runtime_error("failed to normalize bootstrap output scale");
     }

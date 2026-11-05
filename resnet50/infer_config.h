@@ -1,10 +1,12 @@
 #pragma once
 
 #include "relu_approx.h"
+#include "functional_bootstrap.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <vector>
 
 constexpr std::size_t kResNet50LayerNum = 50;
@@ -31,6 +33,8 @@ constexpr std::size_t kResNet50BootstrapPrimeCount = 14;
 
 struct ReluConfig
 {
+    std::shared_ptr<const trident::FrozenRelu> functional_fit;
+    double functional_bound = 1.0;
     long comp_no = 0;
     std::vector<int> deg;
     long alpha = 0;
@@ -41,6 +45,9 @@ struct ReluConfig
 
 struct PoseidonInferPlan
 {
+    bool functional_relu = false;
+    unsigned secret_hamming_weight = 5;
+    trident::FunctionalBootstrapPlan functional_plan;
     double boundary = kResNet50Boundary;
     long logN = 16;
     long log_slots = 15;
@@ -61,4 +68,7 @@ std::filesystem::path result_dir();
 std::vector<std::uint32_t> logq_chain();
 std::vector<std::uint32_t> logp_chain(std::size_t q_count, std::size_t dnum);
 PoseidonInferPlan default_poseidon_plan(std::size_t dnum = 3);
+PoseidonInferPlan functional_poseidon_plan(std::size_t dnum = 3, unsigned degree = 31,
+                                         double bound = 1.0);
 ReluConfig default_relu_config(const PoseidonInferPlan &plan);
+double configured_relu_plain(double input, const ReluConfig &config);

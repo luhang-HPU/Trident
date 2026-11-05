@@ -6,6 +6,23 @@ set(CMAKE_C_STANDARD 99)
 include(FetchContent)
 include(CTest)
 
+# Consume an existing Poseidon build without adding Trident targets to Poseidon.
+set(POSEIDON_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH "Poseidon source tree")
+set(POSEIDON_BINARY_DIR "" CACHE PATH "Existing Poseidon build directory")
+if(POSEIDON_BINARY_DIR AND NOT TARGET poseidon_shared)
+    find_library(TRIDENT_POSEIDON_LIBRARY NAMES poseidon_shared
+        PATHS "${POSEIDON_BINARY_DIR}" "${POSEIDON_BINARY_DIR}/lib" NO_DEFAULT_PATH)
+    if(NOT TRIDENT_POSEIDON_LIBRARY)
+        message(FATAL_ERROR "libposeidon_shared was not found in POSEIDON_BINARY_DIR=${POSEIDON_BINARY_DIR}")
+    endif()
+    find_package(Threads REQUIRED)
+    add_library(poseidon_shared SHARED IMPORTED GLOBAL)
+    set_target_properties(poseidon_shared PROPERTIES
+        IMPORTED_LOCATION "${TRIDENT_POSEIDON_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${POSEIDON_SOURCE_DIR}/src;${POSEIDON_BINARY_DIR};${POSEIDON_SOURCE_DIR}/third_party/spdlog/include"
+        INTERFACE_LINK_LIBRARIES "gmp;Threads::Threads")
+endif()
+
 # 根据ASAN的值来设置编译器标志  
 option(ASAN "Enable AddressSanitizer" OFF)
 message(STATUS "ASAN: ${ASAN}")

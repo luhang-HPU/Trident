@@ -27,6 +27,9 @@ struct MultiplexedMockOptions
     bool mock_bootstrap = false;
 };
 
+MultiplexedCipherGroup multiplexed_channel_functional_relu(
+    const MultiplexedCipherGroup &input, PoseidonRuntime &runtime, const std::string &label);
+
 MultiplexedCipherGroup pack_channel_group_as_multiplexed_k1(
     const ChannelCipherGroup &input, PoseidonRuntime &runtime);
 

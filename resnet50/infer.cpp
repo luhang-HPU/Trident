@@ -1,4 +1,6 @@
 #include "infer.h"
+#include "functional_options.h"
+#include "../resnet18/functional_relu.h"
 
 #include "encrypted_group_ops.h"
 #include "infer_config.h"
@@ -7,6 +9,7 @@
 #include "parameter_loader.h"
 #include "plain_cnn.h"
 #include "progress_log.h"
+#include "parallel_utils.h"
 
 #include "poseidon/plaintext.h"
 
@@ -22,6 +25,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <sstream>
+#include <set>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -78,10 +83,29 @@ ExecutionOptions read_execution_options()
     return options;
 }
 
+thread_local double g_encrypted_operation_ms = 0;
+
+class CipherOperationTimer
+{
+public:
+    explicit CipherOperationTimer(const string &label)
+        : active_(label.rfind("startup.", 0) != 0 && label.rfind("image.", 0) != 0 &&
+            label != "stem.encrypt_im2col_patches" && label != "head.decrypt_logits" &&
+            !label.ends_with(".total")), start_(chrono::steady_clock::now()) {}
+    ~CipherOperationTimer() {
+        if (active_) g_encrypted_operation_ms += chrono::duration<double, milli>(
+            chrono::steady_clock::now() - start_).count();
+    }
+private:
+    bool active_;
+    chrono::steady_clock::time_point start_;
+};
+
 template <typename Function>
 auto profile_operation(const string &label, Function &&function)
     -> decltype(std::forward<Function>(function)())
 {
+    CipherOperationTimer timer(label);
     ScopedOperationMetrics metrics(label);
     return std::forward<Function>(function)();
 }
@@ -116,6 +140,8 @@ double max_abs_error(const vector<double> &lhs, const vector<double> &rhs)
     double error = 0.0;
     for (size_t i = 0; i < lhs.size(); ++i)
     {
+        if (!isfinite(lhs[i]) || !isfinite(rhs[i]))
+            throw runtime_error("nonfinite value in logits error comparison");
         error = max(error, fabs(lhs[i] - rhs[i]));
     }
     return error;
@@ -498,6 +524,40 @@ struct TracedBlockState
     MultiplexedCipherGroup encrypted;
 };
 
+void run_activation(PlainTensor &plain, MultiplexedCipherGroup &encrypted,
+    const ReluConfig &config, const ExecutionOptions &options, long logn,
+    PoseidonRuntime &runtime, const string &label, ostream &log,
+    bool bootstrap_before = true)
+{
+    const MultiplexedMockOptions mock{options.mock_relu, options.mock_bootstrap};
+    if (runtime.functional_relu)
+    {
+        const auto range = minmax_element(plain.values.begin(), plain.values.end());
+        log << "functional_range label=" << label << " min=" << *range.first
+            << " max=" << *range.second << " bound=" << config.functional_bound << '\n';
+        plain = plain_polynomial_relu_reference(plain, config);
+        encrypted = profile_operation(label + ".functional", [&]() {
+            return multiplexed_channel_functional_relu(encrypted, runtime, label);
+        });
+    }
+    else
+    {
+        if (bootstrap_before)
+        {
+            const string boot = label.substr(0, label.rfind("relu")) + "bootstrap" + label.back();
+            encrypted = profile_operation(boot, [&]() {
+                return multiplexed_channel_bootstrap(encrypted, logn, runtime, boot, mock);
+            });
+            log_multiplexed_compare(boot, encrypted, plain, runtime, log);
+        }
+        plain = plain_polynomial_relu_reference(plain, config);
+        encrypted = profile_operation(label, [&]() {
+            return multiplexed_channel_homomorphic_relu(encrypted, logn, config, runtime, label, mock);
+        });
+    }
+    log_multiplexed_compare(label, encrypted, plain, runtime, log);
+}
+
 TracedBlockState traced_bottleneck_block(
     const PlainTensor &plain_input, const MultiplexedCipherGroup &encrypted_input,
     const ModelWeights &weights, int stage, int block, size_t &conv_index, size_t &bn_index,
@@ -536,17 +596,7 @@ TracedBlockState traced_bottleneck_block(
     ++conv_index;
     ++bn_index;
 
-    encrypted = profile_operation(prefix + ".bootstrap1", [&]() {
-        return multiplexed_channel_bootstrap(
-            encrypted, logn, runtime, prefix + ".bootstrap1", mock_options);
-    });
-    log_multiplexed_compare(prefix + ".bootstrap1", encrypted, plain, runtime, run_log);
-    plain = plain_polynomial_relu_reference(plain, relu_config);
-    encrypted = profile_operation(prefix + ".relu1", [&]() {
-        return multiplexed_channel_homomorphic_relu(
-            encrypted, logn, relu_config, runtime, prefix + ".relu1", mock_options);
-    });
-    log_multiplexed_compare(prefix + ".relu1", encrypted, plain, runtime, run_log);
+    run_activation(plain, encrypted, relu_config, options, logn, runtime, prefix + ".relu1", run_log);
 
     plain = plain_convolution(
         plain, planes, stride, 3, 3, weights.conv_weight[conv_index],
@@ -574,17 +624,7 @@ TracedBlockState traced_bottleneck_block(
     ++conv_index;
     ++bn_index;
 
-    encrypted = profile_operation(prefix + ".bootstrap2", [&]() {
-        return multiplexed_channel_bootstrap(
-            encrypted, logn, runtime, prefix + ".bootstrap2", mock_options);
-    });
-    log_multiplexed_compare(prefix + ".bootstrap2", encrypted, plain, runtime, run_log);
-    plain = plain_polynomial_relu_reference(plain, relu_config);
-    encrypted = profile_operation(prefix + ".relu2", [&]() {
-        return multiplexed_channel_homomorphic_relu(
-            encrypted, logn, relu_config, runtime, prefix + ".relu2", mock_options);
-    });
-    log_multiplexed_compare(prefix + ".relu2", encrypted, plain, runtime, run_log);
+    run_activation(plain, encrypted, relu_config, options, logn, runtime, prefix + ".relu2", run_log);
 
     plain = plain_convolution(
         plain, out_channels, 1, 1, 1, weights.conv_weight[conv_index],
@@ -659,26 +699,18 @@ TracedBlockState traced_bottleneck_block(
     });
     log_multiplexed_compare(prefix + ".add", encrypted, plain, runtime, run_log);
 
-    encrypted = profile_operation(prefix + ".bootstrap3", [&]() {
-        return multiplexed_channel_bootstrap(
-            encrypted, logn, runtime, prefix + ".bootstrap3", mock_options);
-    });
-    log_multiplexed_compare(prefix + ".bootstrap3", encrypted, plain, runtime, run_log);
-    plain = plain_polynomial_relu_reference(plain, relu_config);
-    encrypted = profile_operation(prefix + ".relu3", [&]() {
-        return multiplexed_channel_homomorphic_relu(
-            encrypted, logn, relu_config, runtime, prefix + ".relu3", mock_options);
-    });
-    log_multiplexed_compare(prefix + ".relu3", encrypted, plain, runtime, run_log);
+    run_activation(plain, encrypted, relu_config, options, logn, runtime, prefix + ".relu3", run_log);
 
     return {std::move(plain), std::move(encrypted)};
 }
 } // namespace
 
-void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id, size_t dnum)
+void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id, const ResNet50RunOptions &run_options)
 {
+    validate_functional_options(run_options);
     fs::create_directories(result_dir());
-    const string stamp = make_run_timestamp();
+    const string stamp = make_run_timestamp() + (run_options.functional_relu
+        ? "_functional_d" + to_string(run_options.functional_degree) : "_legacy");
     const fs::path run_log_path = result_dir() / (string(kResNet50ResultPrefix) + "_run_" +
                                                   to_string(start_image_id) + "_" +
                                                   to_string(end_image_id) + "_" + stamp + ".txt");
@@ -693,21 +725,49 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id, size_t
     log_process_memory_snapshot("resnet50 run start", run_memory_start);
 
     resnet18_progress_log() << "[startup] build inference plan" << endl;
-    const PoseidonInferPlan plan = default_poseidon_plan(dnum);
+    const PoseidonInferPlan plan = run_options.functional_relu
+        ? functional_poseidon_plan(run_options.dnum, run_options.functional_degree, run_options.functional_bound)
+        : default_poseidon_plan(run_options.dnum);
     ReluConfig relu_config = default_relu_config(plan);
     const ExecutionOptions options = read_execution_options();
+    if (run_options.functional_relu && (options.mock_relu || options.mock_bootstrap))
+        throw invalid_argument("functional ReLU requires real encrypted execution; unset RESNET50_MOCK_RELU/BOOTSTRAP");
     resnet18_progress_log() << "[startup] load ResNet50 parameters" << endl;
     ModelWeights weights = profile_operation("startup.load_parameters", [&]() {
         return load_resnet50_parameters();
     });
     resnet18_progress_log() << "[startup] create Poseidon runtime and keys" << endl;
     PoseidonRuntime runtime = profile_operation("startup.create_runtime_and_keys", [&]() {
-        return make_poseidon_runtime(plan);
+        return make_poseidon_runtime(plan, !plan.functional_relu);
     });
+    if (plan.functional_relu)
+    {
+        profile_operation("startup.prepare_functional_dft", [&]() {
+            prepare_functional_runtime(runtime, plan, relu_config, resnet18_parallel_thread_count(32));
+            return 0;
+        });
+        profile_operation("startup.prepare_evaluation_keys", [&]() {
+            set<int> steps{0};
+            for (int step = 1; step < runtime.slot_count; step <<= 1)
+            { steps.insert(step); steps.insert(-step); }
+            const auto dft_steps = runtime.functional_relu->rotations();
+            steps.insert(dft_steps.begin(), dft_steps.end());
+            KeyGenerator keys(runtime.context, runtime.secret_key);
+            keys.create_relin_keys(runtime.relin_keys);
+            keys.create_galois_keys(vector<int>(steps.begin(), steps.end()), runtime.galois_keys);
+            run_log << "functional_rotation_keys=" << steps.size() << '\n';
+            return 0;
+        });
+        run_log << "functional_config: logN=" << plan.logN << " H=" << plan.secret_hamming_weight
+            << " degree=" << plan.functional_plan.harmonic_degree << " bound=" << plan.functional_plan.bound
+            << " output_level=" << plan.functional_plan.output_level()
+            << " nonlinear_depth=" << plan.functional_plan.nonlinear_depth()
+            << " security_profile=unassessed\n";
+    }
     resnet18_progress_log() << "[startup] Poseidon runtime ready" << endl;
     resnet18_progress_log()
-        << "[startup] Poseidon modulus config: Q=1x45 + 20x40 + 14x45 "
-           "(35 primes, 1475 bits), P="
+        << "[startup] Poseidon modulus config: Q_count=" << plan.logq_chain.size()
+        << " Q_bits=" << accumulate(plan.logq_chain.begin(), plan.logq_chain.end(), 0U) << ", P="
         << logp_chain(plan.logq_chain.size(), plan.dnum).size()
         << "x51, dnum=" << plan.dnum << endl;
     resnet18_progress_log()
@@ -719,7 +779,8 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id, size_t
     run_log << "ResNet50 ImageNet encrypted inference\n";
     run_log << "images=" << start_image_id << ".." << end_image_id
             << ", dnum=" << plan.dnum
-            << ", q_config=1x45+20x40+14x45"
+            << ", q_count=" << plan.logq_chain.size()
+            << ", functional_relu=" << plan.functional_relu
             << ", p_count="
             << logp_chain(plan.logq_chain.size(), plan.dnum).size()
             << ", p_prime_bits=51"
@@ -733,6 +794,9 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id, size_t
     for (size_t image_id = start_image_id; image_id <= end_image_id; ++image_id)
     {
         g_image_max_abs_errors.clear();
+        g_encrypted_operation_ms = 0;
+        runtime.functional_sites = 0;
+        runtime.functional_pack_calls = 0;
         const auto image_start = chrono::steady_clock::now();
         const ProcessMemorySnapshot image_memory_start = capture_process_memory();
         log_process_memory_snapshot("image." + to_string(image_id) + " start",
@@ -753,9 +817,13 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id, size_t
             weights.bn_running_var[bn_index], weights.bn_weight[bn_index],
             kBatchNormEpsilon);
         Im2ColCipherGroup conv1_im2col = profile_operation("stem.encrypt_im2col_patches", [&]() {
-            return encrypt_conv2d_im2col_patches(
+            auto patches = encrypt_conv2d_im2col_patches(
                 image_values, kImageNetInputHeight, kImageNetInputWidth,
                 kImageNetInputChannels, 2, 7, 7, runtime, plan.log_scale);
+            if (plan.functional_relu)
+                for (auto &cipher : patches.patches)
+                    runtime.evaluator->drop_modulus(cipher, cipher, plan.functional_plan.output_level());
+            return patches;
         });
         ChannelCipherGroup encrypted_stem = profile_operation("stem.conv1", [&]() {
             return encrypted_conv2d_im2col_all_channels(
@@ -785,13 +853,8 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id, size_t
         ++conv_index;
         ++bn_index;
 
-        plain = plain_polynomial_relu_reference(plain, relu_config);
-        encrypted = profile_operation("stem.relu1", [&]() {
-            return multiplexed_channel_homomorphic_relu(
-                encrypted, plan.logN, relu_config, runtime, "stem.relu1",
-                MultiplexedMockOptions{options.mock_relu, options.mock_bootstrap});
-        });
-        log_multiplexed_compare("stem.relu1", encrypted, plain, runtime, run_log);
+        run_activation(plain, encrypted, relu_config, options, plan.logN, runtime,
+            "stem.relu1", run_log, false);
 
         plain = plain_average_pool2d(plain, 3, 2, 1);
         encrypted = profile_operation("stem.avgpool", [&]() {
@@ -850,6 +913,24 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id, size_t
                            kImageNetClassCount);
         const int encrypted_pred = argmax_index(decrypted_logits);
         const double logit_error = max_abs_error(plain_logits, decrypted_logits);
+        if (plan.functional_relu)
+        {
+            auto sorted = plain_logits;
+            sort(sorted.begin(), sorted.end(), greater<double>());
+            const double margin = sorted[0] - sorted[1];
+            run_log << "functional_reference: max_logit_error=" << logit_error
+                << " reference_margin=" << margin << '\n';
+            run_log << "functional_summary: sites=" << runtime.functional_sites
+                << " pack_calls=" << runtime.functional_pack_calls << '\n';
+            if (runtime.functional_sites != 49 || runtime.functional_pack_calls != 383)
+                throw runtime_error("functional ResNet50 did not execute 49 sites / 383 pack calls");
+            if (!isfinite(logit_error) || logit_error > 1e-2)
+                throw runtime_error("functional ResNet50 exceeds the 1e-2 logit error target");
+            if (margin > 2 * logit_error && plain_pred != encrypted_pred)
+                throw runtime_error("functional ResNet50 prediction mismatch outside error margin");
+        }
+        run_log << "encrypted_inference_time_ms=" << g_encrypted_operation_ms << '\n';
+
 
         run_log << "[logit-decision] true_label=" << true_label
                 << " plain_pred=" << plain_pred << " encrypted_pred=" << encrypted_pred

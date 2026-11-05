@@ -1,4 +1,5 @@
 #include "infer_runtime.h"
+#include "../resnet18/functional_relu.h"
 
 #include "poseidon/factory/poseidon_factory.h"
 #include "poseidon/parameters_literal.h"
@@ -13,6 +14,19 @@ namespace
 
 void validate_bootstrap_modulus_chain(const PoseidonInferPlan &plan)
 {
+    if (plan.functional_relu)
+    {
+        plan.functional_plan.validate();
+        if (plan.secret_hamming_weight != 32 || plan.log_scale != 40 ||
+            plan.log_slots != plan.logN - 1 || plan.remaining_level != 6 ||
+            plan.functional_plan.output_level() != 6 ||
+            plan.logq_chain != plan.functional_plan.modulus_bits() ||
+            plan.boot_level != static_cast<int>(plan.functional_plan.transform_depth +
+                plan.functional_plan.nonlinear_depth()))
+            throw std::invalid_argument("ResNet50 functional plan/context budget mismatch");
+        (void)logp_chain(plan.logq_chain.size(), plan.dnum);
+        return;
+    }
     const std::size_t expected_size = 1 + kResNet50ComputePrimeCount +
                                       kResNet50BootstrapPrimeCount;
     if (plan.remaining_level != 16)
@@ -80,7 +94,8 @@ PoseidonRuntime make_poseidon_runtime(const PoseidonInferPlan &plan, bool genera
     validate_bootstrap_modulus_chain(plan);
     ParametersLiteral ckks_param_literal{
         CKKS, static_cast<std::uint32_t>(plan.logN), static_cast<std::uint32_t>(plan.logN - 1),
-        static_cast<std::uint32_t>(plan.log_scale), 5, kResNet50BootstrapQ0Level, 0, {}, {}};
+        static_cast<std::uint32_t>(plan.log_scale), plan.secret_hamming_weight,
+        kResNet50BootstrapQ0Level, 0, {}, {}};
     ckks_param_literal.set_log_modulus(
         plan.logq_chain, logp_chain(plan.logq_chain.size(), plan.dnum));
 
@@ -122,4 +137,16 @@ std::size_t cipher_chain_index(const PoseidonRuntime &runtime, const Ciphertext 
         throw std::runtime_error("failed to locate ciphertext parms_id in Poseidon context");
     }
     return context_data->chain_index();
+}
+
+void prepare_functional_runtime(PoseidonRuntime &runtime, const PoseidonInferPlan &plan,
+                               const ReluConfig &fit, std::size_t workers)
+{
+    if (!plan.functional_relu || !fit.functional_fit)
+        throw std::invalid_argument("missing functional plan/fit");
+    // Bind only after make_poseidon_runtime has returned; the executor holds
+    // references to runtime.context and must never bind to a moved temporary.
+    runtime.functional_relu = std::make_shared<ResNet18FunctionalRelu>(runtime.context,
+        plan.functional_plan, *fit.functional_fit,
+        resnet50_root().parent_path() / "resnet20/functional_params/carrier_k12_d31.txt", workers);
 }

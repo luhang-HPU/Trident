@@ -1,0 +1,53 @@
+#pragma once
+
+#include "infer.h"
+#include <cmath>
+#include <stdexcept>
+#include <string>
+
+inline bool consume_functional_option(const std::string &argument, int &index,
+    int argc, char **argv, ResNet50RunOptions &options)
+{
+    if (argument == "--functional-relu")
+    {
+        options.functional_relu = true;
+        return true;
+    }
+    for (const std::string name : {"--functional-degree", "--functional-bound"})
+    {
+        if (argument != name && argument.rfind(name + "=", 0) != 0) continue;
+        std::string value;
+        if (argument == name)
+        {
+            if (++index == argc) throw std::invalid_argument(name + " requires a value");
+            value = argv[index];
+        }
+        else value = argument.substr(name.size() + 1);
+        std::size_t consumed = 0;
+        if (name == "--functional-degree")
+        {
+            const auto degree = std::stoul(value, &consumed);
+            if (consumed != value.size() || (degree != 15 && degree != 31))
+                throw std::invalid_argument("functional degree must be 15 or 31");
+            options.functional_degree = static_cast<unsigned>(degree);
+        }
+        else
+        {
+            const double bound = std::stod(value, &consumed);
+            if (consumed != value.size() || !std::isfinite(bound) || bound <= 0)
+                throw std::invalid_argument("functional bound must be finite and positive");
+            options.functional_bound = bound;
+        }
+        options.functional_relu = true;
+        return true;
+    }
+    return false;
+}
+
+inline void validate_functional_options(const ResNet50RunOptions &options)
+{
+    if (!options.functional_relu) return;
+    if ((options.functional_degree != 15 && options.functional_degree != 31) ||
+        !std::isfinite(options.functional_bound) || options.functional_bound <= 0)
+        throw std::invalid_argument("invalid functional ReLU degree/bound");
+}

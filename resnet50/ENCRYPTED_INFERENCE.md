@@ -2,6 +2,8 @@
 
 本文说明 `Trident/resnet50` 中当前代码如何使用 Poseidon CKKS 实现 ResNet-50 ImageNet 密态推理。重点是代码中的真实数据布局、同态算子、模数链管理和执行顺序，而不是一般性的 ResNet-50 网络介绍。
 
+程序支持两条激活路径：默认的独立 bootstrap + 复合多项式 ReLU，以及 `--functional-relu` 的融合自举。下文第 1–16 节以默认路径为基础，融合模式的差异与层数预算集中列在第 17 节。
+
 > 说明：本文描述的是当前实现。当前程序会为逐层正确性检查解密中间密文，因此它是研究和调试用的端到端原型，不是 evaluator-only 的生产部署。完整同态模式中的卷积、BN、ReLU、残差、池化和 FC 均按密文路径执行，但诊断逻辑仍持有并使用私钥。
 
 ## 1. 实现目标与总体思路
@@ -329,7 +331,7 @@ step = k² × W × (kh - pad_h) + k × (kw - pad_w)
 
 ### 8.3 通道归约和重排
 
-乘法后，同一 output channel 的贡献分散在 `k×k` 交织位置和两页中。`rotate_multiplexed_local_channel_sum_to_base()` 通过以下 rotation-add 完成归约：
+乘法后，同一 output channel 的贡献分散在 `k×k` 交织位置和两页中。所有 input packs 的局部通道布局相同，因此先累加它们的加权结果，再调用一次 `rotate_multiplexed_local_channel_sum_to_base()`，通过以下 rotation-add 完成归约：
 
 1. 沿页内列偏移做 `log2(k)` 次旋转相加。
 2. 沿页内行偏移做 `log2(k)` 次旋转相加。
@@ -341,7 +343,7 @@ step = k² × W × (kh - pad_h) + k × (kw - pad_w)
 gamma / sqrt(running_var + epsilon)
 ```
 
-最后累加所有 input packs 和 output channels，得到新的 `MultiplexedCipherGroup`。
+最后累加各 output channels，得到新的 `MultiplexedCipherGroup`。输入 pack 先累加、后统一归约和选择，与原先每个输入 pack 分别归约再相加在数学上等价，仍只消耗两层模数；它减少了重复 rotation 和选择 mask。由于 CKKS 是近似算术，两种求和顺序的舍入噪声不要求逐比特一致。
 
 ### 8.4 stride 2
 
@@ -354,6 +356,10 @@ k_out = 2 × k_in
 ```
 
 因此输出仍使用相同 page size，而单位 ciphertext 能容纳更多通道。
+
+### 8.5 少量输出 pack 时的并行
+
+深层 Bottleneck 的 `conv1/conv2` 可能只输出一个或两个 pack，但其中有数百个通道。实现按配置的工作线程数把同一 pack 的输出通道拆成互不重叠的任务，每个任务独立计算 partial pack，所有任务结束后按固定顺序相加。工作线程不并发写入同一个输出密文。输出 pack 足够多时，每个 pack 仍作为一个任务。
 
 ## 9. BN、残差和 stem average-pool
 
@@ -558,6 +564,76 @@ step = b0×1 + b1×2 + b2×4 + ...
 - 两种模式都错误：优先检查 packing、rotation、mask、权重索引或 BN 融合。
 
 Mock 模式不代表真实同态安全性、误差或性能。
+
+## 17. ReLU 融合自举模式
+
+### 17.1 网络接入点与实现复用
+
+`run_activation()` 将 Stem 和所有 Bottleneck 的激活统一分流。融合模式在 Stem 也执行自举，因此是 `1 + 16×3 = 49` 个位置；普通路径仍然在 Stem 只执行 ReLU。主分支、BN offset、shortcut 投影和残差相加的顺序相同。
+
+`multiplexed_channel_functional_relu()` 对当前 group 的每个 pack 执行一次真实融合自举。它复用 `resnet20/functional_bootstrap.*` 的数学实现和 `resnet18/functional_relu.*` 的 worker 管理；每个 worker 有独立 encoder/evaluator，DFT 编码计划只读共享。执行器在 `PoseidonRuntime` 创建完成后绑定 context，避免保留指向已移动临时对象的引用。
+
+| 区域 | 单密文融合自举次数 |
+| --- | ---: |
+| Stem | 32 |
+| layer1 | 144 |
+| layer2 | 108 |
+| layer3 | 78 |
+| layer4 | 21 |
+| 合计 | 383 |
+
+激活在全 slots 上执行，后续线性算子的 mask 只提取有效张量位置。诊断明文路径在有效值上计算同一个冻结近似函数；实际融合求值函数不使用 decryptor。程序仍持有私钥用于逐层正确性检查。
+
+### 17.2 参数和模数链
+
+默认融合配置为 D31、`b=1`、`B=120`、`N=65536`、32768 slots、H 参数 32、计算 scale `2^40`。`b` 是缩放域中激活输入的范围边界；拟合函数为 `b × p(x/b)`。启动时加载 `resnet20/functional_params/relu_d31.txt`（D15 对应 `relu_d15.txt`）和 `carrier_k12_d31.txt`。
+
+| 模式 | Q 链，从底部到顶部 | Q 数量 | Q 总位数 | P 数量，dnum=4 / 3 |
+| --- | --- | ---: | ---: | ---: |
+| D31 | `45 + 6×40 + 15×45` | 22 | 960 | 6 / 8 |
+| D15 | `45 + 6×40 + 14×45` | 21 | 915 | 6 / 7 |
+
+P 每个素数为 51 bit，按 `ceil(Q_count/dnum)` 分配。两种模式输出均为 level 6。表中 Q 总位数为参数中各素数目标位数之和。当前保留 N=65536；两页 packing 需要 25088 个有效 slots，不能直接搬到只有 16384 slots 的 N=32768。稀疏密钥安全位数尚未评估。
+
+### 17.3 融合自举的顺序和层数
+
+这里采用函数自举的槽到系数路线，StC 在 ModRaise 之前，并消耗两个低层模数：
+
+```text
+真实 multiply/rescale 校准 scale（有偏差时消耗 1 层）
+→ drop 至 level 2
+→ StC：2 → 0
+→ ModRaise：0 → 21             # D31；D15 为 20
+→ CtS：21 → 19                # D31；D15 为 20 → 18
+→ 31 次载波多项式：消耗 5 层
+→ 3 次平方：消耗 3 层
+→ D31 谐波求值：消耗 5 层       # D15 消耗 4 层
+→ 实部投影：输出 level 6
+```
+
+载波先近似复指数，再平方三次消去模数提升带入的整数相位。谐波多项式在该相位上实现冻结的 ReLU 近似，因此不再另跑默认路径的 EvalMod + 复合 sign/ReLU。这些次数分别表示载波和谐波多项式，不是旧版 EvalMod 的阶数。
+
+输入 scale 校准用 `multiply_const(1, target_scale*q_last/current_scale)` 并真正 rescale；只有算术完成后才把浮点误差内的元数据归一为 `2^40`。不直接改 scale 元数据代替算术。
+
+### 17.4 应用层预算
+
+```text
+普通路径：融合输出 6 → compact conv 4 → scale 校准 3 → drop 2 → StC 0
+Stem 后：融合输出 6 → avgpool 5 → compact conv 3 → scale 校准 2 → StC 0
+分类头：融合输出 6 → global average pool 2 → FC 1
+```
+
+Stem average-pool 在融合模式把 `1/9` 合并进选择 mask，消费一层；默认路径保留原有两层实现。首层 im2col 加密后降至 level 6 再做卷积和 packing，首个激活输入为 level 3，预留真实 scale 校准所需的一层。全局平均池化与 FC 算法保持原有实现，分别需要四层和一层。
+
+旋转密钥只生成 DFT 计划需要的准确步长、各个正负 2 的幂和共轭，N=65536 时共 76 个步长。普通路径仍使用其原有密钥生成方式。
+
+### 17.5 验证与计时口径
+
+`resnet50_test_functional` 验证两轮连续融合自举、真实 scale 漂移、输入区间端点和零点。小环测试进一步执行真实 identity/projection Bottleneck、Stem pool、global pool 和 FC，对照独立 CHW 明文算子，同时检查输出 level。整网检查 49 个位置和 383 次调用，最终 logits 相对相同冻结函数的误差目标为 `1e-2`。
+
+`functional_relu ... time_ms` 是一个 pack 的融合计算时间，`functional_relu_site_done ... time_ms` 是该位置的墙钟时间；并行 pack 耗时之和不能作为整层墙钟时间。`encrypted_inference_time_ms` 累加实际密文算子墙钟时间，不包含初始化、输入加密、明文参考和诊断解密，包含在线权重/系数编码。`image time` 还包含输入加密和验证，`run_done` 包含启动过程，`/usr/bin/time` 额外包含退出过程。
+
+密文数值误差、近似函数对精确 ReLU 的偏差、avgpool 对原始 maxpool 模型的影响，需要分别评估。冻结近似系数尚未针对 ResNet-50 校准；测试结果与分类限制见 [融合自举验证记录](FUNCTIONAL_VALIDATION.md)。
 
 ## 17. 并行与性能特征
 

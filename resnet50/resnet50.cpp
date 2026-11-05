@@ -1,4 +1,5 @@
 #include "infer.h"
+#include "functional_options.h"
 
 #include <cstdlib>
 #include <exception>
@@ -11,7 +12,7 @@ namespace
 
 [[noreturn]] void usage_and_exit(const char *argv0)
 {
-    std::cerr << "Usage: " << argv0 << " START_IMAGE_ID END_IMAGE_ID [DNUM=3|4]"
+    std::cerr << "Usage: " << argv0 << " START_IMAGE_ID END_IMAGE_ID [DNUM=3|4] [--functional-relu] [--functional-degree 15|31] [--functional-bound B]"
               << std::endl;
     std::exit(1);
 }
@@ -23,7 +24,7 @@ std::size_t parse_image_id(const char *value, const char *name)
         const std::string text(value);
         std::size_t parsed = 0;
         const unsigned long long result = std::stoull(text, &parsed, 10);
-        if (parsed != text.size())
+        if (text.empty() || text.front() == '-' || parsed != text.size())
         {
             throw std::invalid_argument("trailing characters");
         }
@@ -49,7 +50,7 @@ std::size_t parse_dnum(const char *value)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3 && argc != 4)
+    if (argc < 3)
     {
         usage_and_exit(argv[0]);
     }
@@ -58,13 +59,23 @@ int main(int argc, char **argv)
     {
         const std::size_t start_image_id = parse_image_id(argv[1], "start_image_id");
         const std::size_t end_image_id = parse_image_id(argv[2], "end_image_id");
-        const std::size_t dnum = argc == 4 ? parse_dnum(argv[3]) : 3;
+        ResNet50RunOptions options;
+        bool dnum_seen = false;
+        for (int i = 3; i < argc; ++i)
+        {
+            const std::string argument(argv[i]);
+            if (consume_functional_option(argument, i, argc, argv, options)) continue;
+            if (dnum_seen) usage_and_exit(argv[0]);
+            options.dnum = parse_dnum(argv[i]);
+            dnum_seen = true;
+        }
+        validate_functional_options(options);
         if (start_image_id > end_image_id)
         {
             throw std::invalid_argument("start_image_id must be <= end_image_id");
         }
 
-        ResNet50_imagenet_sparse(start_image_id, end_image_id, dnum);
+        ResNet50_imagenet_sparse(start_image_id, end_image_id, options);
         return 0;
     }
     catch (const std::exception &ex)

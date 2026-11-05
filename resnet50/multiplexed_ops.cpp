@@ -1,4 +1,5 @@
 #include "multiplexed_ops.h"
+#include "../resnet18/functional_relu.h"
 
 #include "encrypted_ops.h"
 #include "parallel_utils.h"
@@ -650,10 +651,6 @@ MultiplexedCipherGroup multiplexed_channel_conv2d_all_channels(
     MultiplexedCipherGroup output =
         make_multiplexed_shape(input.h / stride, input.w / stride, out_channels, out_k,
                                input.slot_count);
-    const size_t output_pack_threads = resnet18_parallel_thread_count(output.packs.size());
-    resnet18_progress_log()
-        << "multiplexed dense conv compact-vector output pack threads: "
-        << output_pack_threads << endl;
     size_t max_output_channels_per_pack = 0;
     for (size_t output_pack_index = 0; output_pack_index < output.packs.size();
          ++output_pack_index)
@@ -662,19 +659,38 @@ MultiplexedCipherGroup multiplexed_channel_conv2d_all_channels(
             max(max_output_channels_per_pack,
                 multiplexed_channels_for_pack(output, output_pack_index).size());
     }
+    // A late bottleneck may have only one output pack but hundreds of output
+    // channels. Split its channels into independent partial packs so the
+    // configured workers remain useful; merge partials after workers finish.
+    struct WorkItem { size_t pack, begin, end; };
+    const size_t configured_threads = resnet18_parallel_thread_count(out_channels);
+    const size_t tiles_per_pack = ceil_div_size(configured_threads, output.packs.size());
+    vector<WorkItem> work;
+    for (size_t pack = 0; pack < output.packs.size(); ++pack)
+    {
+        const size_t channels = multiplexed_channels_for_pack(output, pack).size();
+        const size_t tile_size = ceil_div_size(channels, min(channels, tiles_per_pack));
+        for (size_t begin = 0; begin < channels; begin += tile_size)
+            work.push_back({pack, begin, min(channels, begin + tile_size)});
+    }
+    vector<Ciphertext> partial_packs(work.size());
+    const size_t output_pack_threads = resnet18_parallel_thread_count(work.size());
+    resnet18_progress_log()
+        << "multiplexed dense conv compact-vector workers=" << output_pack_threads
+        << " work_items=" << work.size() << " channel_tiles_per_pack<=" << tiles_per_pack << endl;
     resnet18_progress_log()
         << "multiplexed dense conv compact-vector estimate: output_packs="
         << output.packs.size() << ", input_packs=" << input.packs.size()
         << ", max_output_channels_per_pack=" << max_output_channels_per_pack
         << ", spatial_rotations_per_pack<=" << input.packs.size() * fh * fw
         << ", plaintext_vector_multiplies_per_pack<="
-        << input.packs.size() * max_output_channels_per_pack *
-               (static_cast<size_t>(fh * fw) + 1)
+        << (input.packs.size() * static_cast<size_t>(fh * fw) + 1) * max_output_channels_per_pack
         << endl;
 
-    auto compute_output_pack = [&](size_t output_pack_index) {
-        const vector<int> output_channels =
-            multiplexed_channels_for_pack(output, output_pack_index);
+    auto compute_output_pack = [&](size_t work_index) {
+        const auto &item = work.at(work_index);
+        const vector<int> all_channels = multiplexed_channels_for_pack(output, item.pack);
+        const vector<int> output_channels(all_channels.begin() + item.begin, all_channels.begin() + item.end);
         if (output_channels.empty())
         {
             throw runtime_error("multiplexed compact conv output pack has no channels");
@@ -802,28 +818,21 @@ MultiplexedCipherGroup multiplexed_channel_conv2d_all_channels(
                     continue;
                 }
 
-                Ciphertext folded =
-                    rotate_multiplexed_local_channel_sum_to_base(
-                        input_pack_channel_sums.at(output_channel_index), input, runtime);
-                Ciphertext shifted;
-                rotate_with_power_of_two_keys(
-                    folded, shifted,
-                    multiplexed_output_channel_select_rotation_step(
-                        output, output_channels.at(output_channel_index)),
-                    runtime);
-                Ciphertext selected =
-                    multiply_plain_vector_rescale(
-                        shifted, select_vectors.at(output_channel_index), runtime);
+                // Every input pack has the same local channel layout. The
+                // channel reduction, output shift and BN/select mask are
+                // linear and identical across input packs, so apply them once
+                // after accumulating the weighted terms from all input packs.
+                Ciphertext &weighted_sum = input_pack_channel_sums.at(output_channel_index);
                 if (!has_output_channel_terms.at(output_channel_index))
                 {
-                    output_channel_terms.at(output_channel_index) = std::move(selected);
+                    output_channel_terms.at(output_channel_index) = std::move(weighted_sum);
                     has_output_channel_terms.at(output_channel_index) = true;
                 }
                 else
                 {
                     Ciphertext next_sum;
                     runtime.evaluator->add_dynamic(
-                        output_channel_terms.at(output_channel_index), selected, next_sum,
+                        output_channel_terms.at(output_channel_index), weighted_sum, next_sum,
                         runtime.encoder);
                     output_channel_terms.at(output_channel_index) = std::move(next_sum);
                 }
@@ -840,7 +849,14 @@ MultiplexedCipherGroup multiplexed_channel_conv2d_all_channels(
                 throw runtime_error(
                     "multiplexed compact conv output channel produced no encrypted terms");
             }
-            Ciphertext &term = output_channel_terms.at(output_channel_index);
+            Ciphertext folded = rotate_multiplexed_local_channel_sum_to_base(
+                output_channel_terms.at(output_channel_index), input, runtime);
+            Ciphertext shifted;
+            rotate_with_power_of_two_keys(folded, shifted,
+                multiplexed_output_channel_select_rotation_step(
+                    output, output_channels.at(output_channel_index)), runtime);
+            Ciphertext term = multiply_plain_vector_rescale(
+                shifted, select_vectors.at(output_channel_index), runtime);
             if (!has_sum)
             {
                 sum = std::move(term);
@@ -857,19 +873,34 @@ MultiplexedCipherGroup multiplexed_channel_conv2d_all_channels(
         {
             throw runtime_error("multiplexed dense conv output pack produced no encrypted terms");
         }
-        output.packs.at(output_pack_index) = std::move(sum);
+        partial_packs.at(work_index) = std::move(sum);
     };
 
     if (output_pack_threads > 1)
     {
-        resnet18_parallel_for(output.packs.size(), compute_output_pack);
+        resnet18_parallel_for(work.size(), compute_output_pack);
     }
     else
     {
-        for (size_t output_pack_index = 0; output_pack_index < output.packs.size();
-             ++output_pack_index)
+        for (size_t work_index = 0; work_index < work.size(); ++work_index)
         {
-            compute_output_pack(output_pack_index);
+            compute_output_pack(work_index);
+        }
+    }
+    vector<bool> has_pack(output.packs.size(), false);
+    for (size_t i = 0; i < work.size(); ++i)
+    {
+        const size_t pack = work[i].pack;
+        if (!has_pack[pack])
+        {
+            output.packs[pack] = std::move(partial_packs[i]);
+            has_pack[pack] = true;
+        }
+        else
+        {
+            Ciphertext sum;
+            runtime.evaluator->add_dynamic(output.packs[pack], partial_packs[i], sum, runtime.encoder);
+            output.packs[pack] = std::move(sum);
         }
     }
 
@@ -1080,11 +1111,41 @@ MultiplexedCipherGroup multiplexed_channel_homomorphic_relu(
     return output;
 }
 
+MultiplexedCipherGroup multiplexed_channel_functional_relu(
+    const MultiplexedCipherGroup &input, PoseidonRuntime &runtime, const string &label)
+{
+    if (!runtime.functional_relu)
+        throw invalid_argument("functional executor has not been prepared");
+    const auto site = runtime.functional_sites++;
+    const auto start = chrono::steady_clock::now();
+    log_multiplexed_group_cipher_state(label + " functional input", input, runtime);
+    MultiplexedCipherGroup output = input;
+    output.packs = runtime.functional_relu->evaluate(input.packs, runtime.relin_keys,
+        runtime.galois_keys, [&](size_t pack, unsigned input_level, double ms) {
+            resnet18_progress_log() << "functional_relu site=" << site << " label=" << label
+                << " pack=" << pack << '/' << input.packs.size() << " input_level=" << input_level
+                << " output_level=" << runtime.functional_relu->plan().output_level()
+                << " time_ms=" << ms << endl;
+        });
+    runtime.functional_pack_calls += output.packs.size();
+    resnet18_progress_log() << "functional_relu_site_done site=" << site
+        << " packs=" << output.packs.size() << " time_ms="
+        << chrono::duration<double, milli>(chrono::steady_clock::now() - start).count() << endl;
+    log_multiplexed_group_cipher_state(label + " functional output", output, runtime);
+    return output;
+}
+
 MultiplexedCipherGroup multiplexed_channel_bootstrap_then_relu(
     const MultiplexedCipherGroup &input, long logn, const ReluConfig &relu_config,
     PoseidonRuntime &runtime, const string &label, bool bootstrap_before_relu,
     const MultiplexedMockOptions &mock_options)
 {
+    if (runtime.functional_relu)
+    {
+        if (mock_options.mock_relu || mock_options.mock_bootstrap)
+            throw invalid_argument("functional ReLU does not support mock execution");
+        return multiplexed_channel_functional_relu(input, runtime, label);
+    }
     MultiplexedCipherGroup relu_input = input;
     if (bootstrap_before_relu)
     {
@@ -1183,7 +1244,7 @@ MultiplexedCipherGroup multiplexed_average_pool2d_stride2(
                             }
                             const size_t target_slot =
                                 multiplexed_slot_index(output, channel, oh, ow);
-                            mask[target_slot] = 1.0;
+                                    mask[target_slot] = runtime.functional_relu ? 1.0 / 9.0 : 1.0;
                             if (!has_rotation_step)
                             {
                                 const long long source_slot = static_cast<long long>(
@@ -1231,10 +1292,18 @@ MultiplexedCipherGroup multiplexed_average_pool2d_stride2(
         }
 
         Ciphertext averaged;
-        runtime.evaluator->multiply_const(sum, 1.0 / 9.0, runtime.scale, averaged,
-                                          runtime.encoder);
-        runtime.evaluator->rescale_dynamic(averaged, averaged, sum.scale());
-        averaged.scale() = sum.scale();
+        if (runtime.functional_relu)
+        {
+            // The existing selection mask already includes 1/9: one level total.
+            averaged = std::move(sum);
+        }
+        else
+        {
+            runtime.evaluator->multiply_const(sum, 1.0 / 9.0, runtime.scale, averaged,
+                                              runtime.encoder);
+            runtime.evaluator->rescale_dynamic(averaged, averaged, sum.scale());
+            averaged.scale() = sum.scale();
+        }
         output.packs.at(output_pack_index) = std::move(averaged);
         const size_t done = completed_packs.fetch_add(1) + 1;
         resnet18_progress_log() << "multiplexed avgpool pack done: " << done

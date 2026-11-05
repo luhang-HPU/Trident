@@ -1,4 +1,5 @@
 #include "infer_config.h"
+#include "functional_options.h"
 #include "parameter_loader.h"
 #include "plain_cnn.h"
 
@@ -43,7 +44,7 @@ constexpr int kStageOutputChannels[kResNet50StageCount] = {256, 512, 1024, 2048}
 [[noreturn]] void usage_and_exit(const char *argv0)
 {
     cerr << "Usage: " << argv0
-         << " START_IMAGE_ID END_IMAGE_ID [avgpool|maxpool] [relu|polyrelu]" << endl;
+         << " START_IMAGE_ID END_IMAGE_ID [avgpool|maxpool] [relu|polyrelu] [--functional-relu] [--functional-degree 15|31] [--functional-bound B]" << endl;
     cerr << "Defaults: avgpool polyrelu" << endl;
     exit(1);
 }
@@ -55,7 +56,7 @@ size_t parse_image_id(const char *value, const char *name)
         const string text(value);
         size_t parsed = 0;
         const unsigned long long result = stoull(text, &parsed, 10);
-        if (parsed != text.size())
+        if (text.empty() || text.front() == '-' || parsed != text.size())
         {
             throw invalid_argument("trailing characters");
         }
@@ -286,7 +287,12 @@ PlainTensor apply_plain_relu_logged(const PlainTensor &input, const ReluConfig &
 {
     log << "\n-- " << label << " --\n";
     log << "  mode=" << plain_relu_mode_name(relu_mode);
-    if (relu_mode == PlainReluMode::PolynomialRelu)
+    if (relu_config.functional_fit)
+    {
+        log << ", functional_degree=" << relu_config.functional_fit->cosine.size()
+            << ", bound=" << relu_config.functional_bound;
+    }
+    else if (relu_mode == PlainReluMode::PolynomialRelu)
     {
         log << ", deg=";
         for (size_t i = 0; i < relu_config.deg.size(); ++i)
@@ -311,7 +317,14 @@ PlainTensor apply_plain_relu_logged(const PlainTensor &input, const ReluConfig &
     {
         log << "  [warning] non-finite values first appeared in " << label << '\n';
     }
-    if (relu_mode == PlainReluMode::PolynomialRelu &&
+    if (relu_config.functional_fit)
+    {
+        log << "functional_range label=" << label << " min=" << in_stats.min
+            << " max=" << in_stats.max << " bound=" << relu_config.functional_bound << '\n';
+        if (in_stats.nan || in_stats.inf || out_stats.nan || out_stats.inf)
+            throw runtime_error("nonfinite functional plaintext reference");
+    }
+    if (!relu_config.functional_fit && relu_mode == PlainReluMode::PolynomialRelu &&
         in_stats.finite > 0 && in_stats.max_abs > relu_config.scaled_val)
     {
         log << "  [warning] polyrelu input max_abs=" << in_stats.max_abs
@@ -430,10 +443,9 @@ void run_bottleneck_block(PlainInferenceState &state, const ModelWeights &weight
 
 vector<double> run_plain_resnet50_for_image(size_t image_id, const ModelWeights &weights,
                                             ostream &log, StemPoolMode stem_pool_mode,
-                                            PlainReluMode relu_mode)
+                                            PlainReluMode relu_mode, const ReluConfig &relu_config)
 {
     PlainInferenceState state;
-    const ReluConfig relu_config = default_relu_config(default_poseidon_plan());
     state.tensor = PlainTensor(kImageNetInputHeight, kImageNetInputWidth, kImageNetInputChannels,
                                read_plain_image_values(image_id, kResNet50Boundary));
     log_tensor_diagnostics("plain input", state.tensor, log);
@@ -454,10 +466,16 @@ vector<double> run_plain_resnet50_for_image(size_t image_id, const ModelWeights 
 }
 
 void run_plain_resnet50(size_t start_image_id, size_t end_image_id,
-                        StemPoolMode stem_pool_mode, PlainReluMode relu_mode)
+                        StemPoolMode stem_pool_mode, PlainReluMode relu_mode,
+                        const ResNet50RunOptions &options)
 {
+    const auto plan = options.functional_relu
+        ? functional_poseidon_plan(options.dnum, options.functional_degree, options.functional_bound)
+        : default_poseidon_plan(options.dnum);
+    const auto relu_config = default_relu_config(plan);
     fs::create_directories(result_dir());
-    const string run_timestamp = make_run_timestamp();
+    const string run_timestamp = make_run_timestamp() + (options.functional_relu
+        ? "_functional_d" + to_string(options.functional_degree) : "");
     const fs::path summary_path =
         result_dir() / ("resnet50_plain_label_" + to_string(start_image_id) + "_" +
                         to_string(end_image_id) + "_" + run_timestamp + ".txt");
@@ -492,7 +510,7 @@ void run_plain_resnet50(size_t start_image_id, size_t end_image_id,
         image_log << "stem_pool_mode: " << stem_pool_mode_name(stem_pool_mode) << '\n';
         const int image_label = read_image_label(image_id);
         vector<double> logits =
-            run_plain_resnet50_for_image(image_id, weights, image_log, stem_pool_mode, relu_mode);
+            run_plain_resnet50_for_image(image_id, weights, image_log, stem_pool_mode, relu_mode, relu_config);
         const int predicted_label = argmax_index(logits);
         if (predicted_label == image_label)
         {
@@ -531,7 +549,7 @@ void run_plain_resnet50(size_t start_image_id, size_t end_image_id,
 
 int main(int argc, char **argv)
 {
-    if (argc < 3 || argc > 5)
+    if (argc < 3)
     {
         usage_and_exit(argv[0]);
     }
@@ -546,15 +564,20 @@ int main(int argc, char **argv)
         }
         StemPoolMode stem_pool_mode = StemPoolMode::AvgPool;
         PlainReluMode relu_mode = PlainReluMode::PolynomialRelu;
+        ResNet50RunOptions options;
         for (int arg_index = 3; arg_index < argc; ++arg_index)
         {
+            if (consume_functional_option(argv[arg_index], arg_index, argc, argv, options)) continue;
             if (!try_parse_optional_mode(argv[arg_index], stem_pool_mode, relu_mode))
             {
                 throw invalid_argument(string("invalid optional mode: ") + argv[arg_index]);
             }
         }
 
-        run_plain_resnet50(start_image_id, end_image_id, stem_pool_mode, relu_mode);
+        validate_functional_options(options);
+        if (options.functional_relu && relu_mode != PlainReluMode::PolynomialRelu)
+            throw invalid_argument("functional ReLU cannot be combined with exact relu mode");
+        run_plain_resnet50(start_image_id, end_image_id, stem_pool_mode, relu_mode, options);
         return 0;
     }
     catch (const exception &ex)
