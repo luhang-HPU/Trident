@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.20)
+project(ResNet18_859 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include(CTest)
+find_package(Threads REQUIRED)
+get_filename_component(POSEIDON_SOURCE_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(POSEIDON_SOURCE_DIR "${POSEIDON_SOURCE_DEFAULT}" CACHE PATH "Poseidon source")
+set(POSEIDON_BINARY_DIR "${POSEIDON_SOURCE_DEFAULT}/build-cpu-859-core" CACHE PATH "Poseidon core build")
+if(NOT TARGET poseidon_shared)
+  find_library(POSEIDON_859_LIBRARY NAMES poseidon_shared PATHS "${POSEIDON_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
+  add_library(poseidon_shared SHARED IMPORTED GLOBAL)
+  set_target_properties(poseidon_shared PROPERTIES IMPORTED_LOCATION "${POSEIDON_859_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${POSEIDON_SOURCE_DIR}/src;${POSEIDON_BINARY_DIR};${POSEIDON_SOURCE_DIR}/third_party/spdlog/include"
+    INTERFACE_LINK_LIBRARIES "gmp;Threads::Threads")
+endif()
+add_library(resnet18_859_inference STATIC infer_config.cpp infer_runtime.cpp final_logits.cpp
+  parameter_loader.cpp progress_log.cpp infer.cpp tensor_cipher.cpp encrypted_group_ops.cpp
+  relu_approx.cpp chebyshev_relu.cpp functional_relu.cpp encrypted_ops.cpp plain_cnn.cpp
+  functional_bootstrap.cpp sparse_encapsulation.cpp)
+target_include_directories(resnet18_859_inference PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(resnet18_859_inference PUBLIC poseidon_shared)
+add_executable(resnet18_859 resnet18.cpp)
+target_link_libraries(resnet18_859 PRIVATE resnet18_859_inference)
+add_executable(resnet18_859_plain resnet18_plain.cpp)
+target_link_libraries(resnet18_859_plain PRIVATE resnet18_859_inference)
+if(BUILD_TESTING)
+  target_compile_definitions(resnet18_859_inference PRIVATE RESNET18_859_OPERATOR_TESTS)
+  add_executable(resnet18_859_test test_859.cpp)
+  target_link_libraries(resnet18_859_test PRIVATE resnet18_859_inference)
+  add_test(NAME resnet18_859_components COMMAND resnet18_859_test 10)
+endif()

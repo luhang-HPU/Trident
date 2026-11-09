@@ -3,8 +3,113 @@
 
 #include <stdexcept>
 #include <cmath>
+#include <algorithm>
+#include <fstream>
+#include <functional>
+#include <iomanip>
+#include <sstream>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
+
+const std::vector<std::string> &resnet18_relu_sites()
+{
+    static const auto names = [] {
+        std::vector<std::string> result{"stem.relu1"};
+        for (int stage = 1; stage <= 4; ++stage)
+            for (int block = 0; block < 2; ++block)
+            {
+                const auto prefix = "layer" + std::to_string(stage) + ".block" + std::to_string(block);
+                result.push_back(prefix + ".relu1");
+                result.push_back(prefix + ".output_relu");
+            }
+        return result;
+    }();
+    return names;
+}
+
+std::shared_ptr<const FunctionalReluProfile> FunctionalReluProfile::load(const fs::path &path)
+{
+    auto profile = std::make_shared<FunctionalReluProfile>();
+    profile->source = fs::absolute(path).lexically_normal();
+    std::ifstream input(profile->source);
+    std::string line;
+    if (!std::getline(input, line) || line != "RESNET18_D31_PROFILE_V1")
+        throw std::invalid_argument("invalid ResNet18 D31 profile header: " + path.string());
+    std::unordered_map<std::string, FunctionalReluSite> sites;
+    std::unordered_map<std::string, std::shared_ptr<const trident::FrozenRelu>> fits;
+    while (std::getline(input, line))
+    {
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos || line[first] == '#') continue;
+        std::istringstream row(line);
+        std::string name, coefficient, extra;
+        double bound;
+        if (!(row >> name >> bound >> std::quoted(coefficient)) || (row >> extra) ||
+            !std::isfinite(bound) || bound <= 0 || coefficient.empty())
+            throw std::invalid_argument("invalid functional profile row: " + line);
+        const auto &names = resnet18_relu_sites();
+        if (std::find(names.begin(), names.end(), name) == names.end() || sites.count(name))
+            throw std::invalid_argument("unknown or duplicate functional site: " + name);
+        fs::path coefficient_path(coefficient);
+        if (coefficient_path.is_relative()) coefficient_path = profile->source.parent_path() / coefficient_path;
+        coefficient_path = fs::weakly_canonical(coefficient_path);
+        auto &fit = fits[coefficient_path.string()];
+        if (!fit)
+        {
+            auto loaded = trident::FrozenRelu::load(coefficient_path);
+            if (loaded.cosine.size() != 31 || loaded.sine.size() != 31)
+                throw std::invalid_argument("functional profiles require D31 coefficients: " + name);
+            fit = std::make_shared<const trident::FrozenRelu>(std::move(loaded));
+        }
+        sites.emplace(name, FunctionalReluSite{name, bound, coefficient_path, fit});
+    }
+    if (!input.eof()) throw std::runtime_error("failed to read functional profile: " + path.string());
+    for (const auto &name : resnet18_relu_sites())
+    {
+        const auto found = sites.find(name);
+        if (found == sites.end()) throw std::invalid_argument("missing functional site: " + name);
+        profile->sites.push_back(found->second);
+    }
+    return profile;
+}
+
+const FunctionalReluSite &FunctionalReluProfile::at(const std::string &name) const
+{
+    const auto found = std::find_if(sites.begin(), sites.end(), [&](const auto &site) { return site.name == name; });
+    if (found == sites.end()) throw std::invalid_argument("unknown functional site: " + name);
+    return *found;
+}
+
+void load_functional_profile(ReluConfig &config, const std::string &path)
+{
+    if (path.empty()) return;
+    if (!config.functional_fit || config.use_chebyshev || config.functional_fit->cosine.size() != 31)
+        throw std::invalid_argument("a functional profile requires the D31 backend");
+    config.functional_profile = FunctionalReluProfile::load(path);
+}
+
+ReluConfig relu_config_for_site(const ReluConfig &config, const std::string &name)
+{
+    const auto &names = resnet18_relu_sites();
+    if (std::find(names.begin(), names.end(), name) == names.end())
+        throw std::invalid_argument("unknown ResNet18 ReLU site: " + name);
+    auto selected = config;
+    selected.functional_site = name;
+    if (config.functional_profile)
+    {
+        const auto &site = config.functional_profile->at(name);
+        selected.functional_bound = site.bound;
+        selected.functional_fit = site.fit;
+    }
+    return selected;
+}
+
+std::string functional_profile_log_suffix(const ReluConfig &config)
+{
+    return config.functional_profile ? "_profile_" +
+        std::to_string(std::hash<std::string>{}(config.functional_profile->source.string())) : "";
+}
 
 fs::path resnet18_root()
 {
@@ -135,12 +240,15 @@ ReluConfig default_relu_config(const PoseidonInferPlan &plan, bool use_chebyshev
 
 const char *relu_mode_name(const ReluConfig &config)
 {
+    if (config.functional_profile) return "functional_profile";
     if (config.functional_fit) return "functional";
     return config.use_chebyshev ? "chebyshev471" : "composite";
 }
 
 double configured_relu_plain(double input, const ReluConfig &config)
 {
+    if (config.functional_profile && config.functional_site.empty())
+        throw std::invalid_argument("functional profile requires an explicit activation site");
     if (config.functional_fit)
     {
         if (!std::isfinite(input) || std::abs(input) > config.functional_bound)

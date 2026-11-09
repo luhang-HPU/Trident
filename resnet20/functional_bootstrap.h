@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,9 @@ public:
     PreparedFunctionalBootstrap(const poseidon::PoseidonContext& context,
         poseidon::CKKSEncoder& encoder, const FunctionalBootstrapPlan& plan,
         FrozenRelu approximation, const std::filesystem::path& carrier_file);
+    // A different target shares immutable CtS/carrier data with the base plan.
+    PreparedFunctionalBootstrap(const PreparedFunctionalBootstrap& base,
+        poseidon::CKKSEncoder& encoder, double bound, FrozenRelu approximation);
     void evaluate(const poseidon::Ciphertext& input, poseidon::Ciphertext& output,
         poseidon::EvaluatorCkksBase& evaluator, const poseidon::RelinKeys& relin,
         const poseidon::GaloisKeys& rotations,
@@ -60,12 +64,15 @@ public:
     const FrozenRelu& approximation() const { return approximation_; }
     std::vector<int> rotations() const;
 private:
+    void prepare_target();
     const poseidon::PoseidonContext& context_;
     poseidon::CKKSEncoder& encoder_;
     FunctionalBootstrapPlan plan_;
     FrozenRelu approximation_;
-    poseidon::LinearMatrixGroup stc_, cts_;
-    poseidon::Polynomial carrier_, harmonic_;
+    poseidon::LinearMatrixGroup stc_;
+    std::shared_ptr<const poseidon::LinearMatrixGroup> cts_;
+    std::shared_ptr<const poseidon::Polynomial> carrier_;
+    poseidon::Polynomial harmonic_;
 };
 
 } // namespace trident

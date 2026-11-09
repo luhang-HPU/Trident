@@ -86,6 +86,48 @@ PreparedFunctionalBootstrap::PreparedFunctionalBootstrap(const PoseidonContext& 
     CKKSEncoder& encoder, const FunctionalBootstrapPlan& plan, FrozenRelu approximation,
     const std::filesystem::path& carrier_file)
     : context_(context), encoder_(encoder), plan_(plan), approximation_(std::move(approximation)) {
+    prepare_target();
+    const auto& params = *context_.parameters_literal();
+    // CtS has its 1/2 extraction factor; conjugate-add below recovers the real
+    // coefficient half without mixing in the independent imaginary-half offsets.
+    HomomorphicDFTMatrixLiteral cts_literal(encode, params.log_n(), params.log_slots(),
+        plan_.max_level(), std::vector<uint32_t>(plan_.transform_depth, 1), true,
+        1.0 / plan_.carrier_bound, false, 1);
+    auto cts = std::make_shared<LinearMatrixGroup>();
+    cts_literal.create(*cts, encoder_, 1);
+    cts_ = std::move(cts);
+
+    std::ifstream file(carrier_file);
+    std::string magic;
+    unsigned K = 0, doubles = 0, degree = 0;
+    require(bool(file >> magic >> K >> doubles >> degree) && magic == "COMPLEX_CARRIER_V1" &&
+        K == plan_.carrier_bound && doubles == plan_.doublings && degree == plan_.carrier_degree,
+        "invalid carrier file or plan mismatch");
+    auto carrier = std::make_shared<Polynomial>();
+    carrier->data().resize(degree + 1);
+    for (auto& c : carrier->data()) {
+        double re, im;
+        require(bool(file >> re >> im) && std::isfinite(re) && std::isfinite(im), "invalid carrier coefficient");
+        c = {re, im};
+    }
+    std::string extra;
+    require(!(file >> extra), "unexpected trailing carrier coefficients");
+    carrier->basis_type() = Chebyshev;
+    carrier->max_degree() = degree;
+    carrier->lead() = true;
+    carrier->is_even() = carrier->is_odd() = true;
+    carrier_ = std::move(carrier);
+}
+
+PreparedFunctionalBootstrap::PreparedFunctionalBootstrap(const PreparedFunctionalBootstrap& base,
+    CKKSEncoder& encoder, double bound, FrozenRelu approximation)
+    : context_(base.context_), encoder_(encoder), plan_(base.plan_), approximation_(std::move(approximation)),
+      cts_(base.cts_), carrier_(base.carrier_) {
+    plan_.bound = bound;
+    prepare_target();
+}
+
+void PreparedFunctionalBootstrap::prepare_target() {
     plan_.validate();
     const auto& params = *context_.parameters_literal();
     require(params.q0_level() == 0 && params.log_slots() == params.log_n() - 1,
@@ -121,31 +163,6 @@ PreparedFunctionalBootstrap::PreparedFunctionalBootstrap(const PoseidonContext& 
         gen_linear_transform_bsgs(stc_.data()[j], stc_.rot_index(), encoder_, matrices[j],
             level, static_cast<double>(params.q()[level].value()), 1, params.log_slots());
     }
-    // CtS has its 1/2 extraction factor; conjugate-add below recovers the real
-    // coefficient half without mixing in the independent imaginary-half offsets.
-    HomomorphicDFTMatrixLiteral cts_literal(encode, params.log_n(), params.log_slots(),
-        plan_.max_level(), std::vector<uint32_t>(plan_.transform_depth, 1), true,
-        1.0 / plan_.carrier_bound, false, 1);
-    cts_literal.create(cts_, encoder_, 1);
-
-    std::ifstream file(carrier_file);
-    std::string magic;
-    unsigned K = 0, doubles = 0, degree = 0;
-    require(bool(file >> magic >> K >> doubles >> degree) && magic == "COMPLEX_CARRIER_V1" &&
-        K == plan_.carrier_bound && doubles == plan_.doublings && degree == plan_.carrier_degree,
-        "invalid carrier file or plan mismatch");
-    carrier_.data().resize(degree + 1);
-    for (auto& c : carrier_.data()) {
-        double re, im;
-        require(bool(file >> re >> im) && std::isfinite(re) && std::isfinite(im), "invalid carrier coefficient");
-        c = {re, im};
-    }
-    std::string extra;
-    require(!(file >> extra), "unexpected trailing carrier coefficients");
-    carrier_.basis_type() = Chebyshev;
-    carrier_.max_degree() = degree;
-    carrier_.lead() = true;
-    carrier_.is_even() = carrier_.is_odd() = true;
     harmonic_.basis_type() = Monomial;
     harmonic_.max_degree() = plan_.harmonic_degree;
     harmonic_.lead() = true;
@@ -160,7 +177,7 @@ PreparedFunctionalBootstrap::PreparedFunctionalBootstrap(const PoseidonContext& 
 std::vector<int> PreparedFunctionalBootstrap::rotations() const {
     std::set<int> steps{0}; // conjugation
     steps.insert(stc_.rot_index().begin(), stc_.rot_index().end());
-    steps.insert(cts_.rot_index().begin(), cts_.rot_index().end());
+    steps.insert(cts_->rot_index().begin(), cts_->rot_index().end());
     return {steps.begin(), steps.end()};
 }
 
@@ -191,14 +208,14 @@ void PreparedFunctionalBootstrap::evaluate_with_encoder(const Ciphertext& input,
     raiser.mod_raise(value, raised);
     raised.scale() = q0; // raw coefficients/q0 = I + phase*z/b
     observe("modraise", raised);
-    evaluator.dft(raised, cts_, value, rotations);
+    evaluator.dft(raised, *cts_, value, rotations);
     Ciphertext conjugated;
     evaluator.conjugate(value, rotations, conjugated);
     evaluator.add(value, conjugated, value);
     const auto cts_level = plan_.max_level() - plan_.transform_depth;
     check_level(value, cts_level, q0, "CtS");
     observe("cts", value);
-    run_polynomial(carrier_, value, value, q0, evaluator, relin, encoder);
+    run_polynomial(*carrier_, value, value, q0, evaluator, relin, encoder);
     check_level(value, cts_level - polynomial_depth(plan_.carrier_degree), q0, "carrier");
     observe("carrier", value);
     for (unsigned j = 0; j < plan_.doublings; ++j) {

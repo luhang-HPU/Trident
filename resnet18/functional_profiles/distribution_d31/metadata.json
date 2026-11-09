@@ -1,0 +1,304 @@
+{
+  "calibration_ids": [
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19
+  ],
+  "validation_ids": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29
+  ],
+  "phase": 0.47295,
+  "degree": 31,
+  "B": 20,
+  "pooling": "AvgPool",
+  "model_training": false,
+  "labels_used": false,
+  "margin": 1.25,
+  "bounds": [
+    0.30000000000000004,
+    0.17500000000000002,
+    0.35000000000000003,
+    0.225,
+    0.525,
+    0.275,
+    0.35000000000000003,
+    0.225,
+    0.35000000000000003,
+    0.2,
+    0.25,
+    0.225,
+    0.25,
+    0.15000000000000002,
+    0.35000000000000003,
+    0.2,
+    1.225
+  ],
+  "certificate": null,
+  "selection_rule": "all calibration inputs in bounds; highest calibration prediction agreement, then lowest logit RMSE",
+  "hashes": {
+    "/home/guoshuai/project/poseidon/Trident/resnet18/pretrained_parameters/resnet18-f37072fd.pth": "f37072fd47e89c5e827621c5baffa7500819f7896bbacec160b1a16c560e07ec",
+    "/home/guoshuai/project/poseidon/Trident/resnet18/testFile/test_values.txt": "2bd197a6dcb8998b05d1c3b5132a347bf81c9b9e3cf709cc22b3b4f8982513b4",
+    "/home/guoshuai/project/poseidon/Trident/resnet20/functional_params/relu_d31.txt": "533d662c7d3b4aaa205dacc7a6a33d758f6625ba76be681a85e40b8845e5cdc0",
+    "/home/guoshuai/project/poseidon/Trident/resnet18/calibrate_functional_relu.py": "15816bdf8730eca0d1964956ab94d8e245d54957e808e684daf093067ab4a577",
+    "/home/guoshuai/project/poseidon/Trident/resnet18/d31_plain_reference.py": "f702ce46b55e50de45d9806b39a0ad397b955795e25f3b95b95bf69b5636c9a6"
+  },
+  "name": "none_w0.01",
+  "uniform_weight": 0.01,
+  "bias_constraint": "none",
+  "site_stats": [
+    {
+      "sampled_max_error": 0.004104285357924175,
+      "grid_points": 200001,
+      "coefficient_l1": 1.8068674387705508,
+      "sample_mean_error": 4.0446270370407975e-07,
+      "sample_rmse": 0.0008407216113452483
+    },
+    {
+      "sampled_max_error": 0.005501140744784121,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7419502942728702,
+      "sample_mean_error": -1.6232123676942286e-07,
+      "sample_rmse": 0.0004826371977974611
+    },
+    {
+      "sampled_max_error": 0.003226309169913599,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7354127570991051,
+      "sample_mean_error": 1.6300969730318754e-07,
+      "sample_rmse": 0.0005859299017725142
+    },
+    {
+      "sampled_max_error": 0.007001659379125721,
+      "grid_points": 200001,
+      "coefficient_l1": 1.780267435075006,
+      "sample_mean_error": 1.7285302911622186e-07,
+      "sample_rmse": 0.0006582136959137195
+    },
+    {
+      "sampled_max_error": 0.004325356634480187,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7708748164987613,
+      "sample_mean_error": 2.8327480225506097e-07,
+      "sample_rmse": 0.0006632923412756679
+    },
+    {
+      "sampled_max_error": 0.007915665140300305,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7897378172597864,
+      "sample_mean_error": 4.1656089991272895e-08,
+      "sample_rmse": 0.0007439400398367274
+    },
+    {
+      "sampled_max_error": 0.00793527324825496,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7661619026318025,
+      "sample_mean_error": 9.902539229100581e-09,
+      "sample_rmse": 0.0006898102942420445
+    },
+    {
+      "sampled_max_error": 0.007910521744380221,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7025785704912075,
+      "sample_mean_error": 1.6669061301526726e-07,
+      "sample_rmse": 0.0006342565108301693
+    },
+    {
+      "sampled_max_error": 0.00701091639916837,
+      "grid_points": 200001,
+      "coefficient_l1": 1.8049930065137023,
+      "sample_mean_error": -2.9467804893642563e-07,
+      "sample_rmse": 0.000729687621215625
+    },
+    {
+      "sampled_max_error": 0.0076953053871820975,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7313211381174094,
+      "sample_mean_error": 1.980932559941617e-07,
+      "sample_rmse": 0.000603285802918148
+    },
+    {
+      "sampled_max_error": 0.007696094354607325,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7756539539132263,
+      "sample_mean_error": -1.713430551123771e-07,
+      "sample_rmse": 0.000675579517831479
+    },
+    {
+      "sampled_max_error": 0.007704933770321947,
+      "grid_points": 200001,
+      "coefficient_l1": 1.6823464513616992,
+      "sample_mean_error": -2.3868542500851157e-07,
+      "sample_rmse": 0.0006239402585546869
+    },
+    {
+      "sampled_max_error": 0.007383371959404342,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7941381760302357,
+      "sample_mean_error": -4.696982498636939e-08,
+      "sample_rmse": 0.0007171503540145182
+    },
+    {
+      "sampled_max_error": 0.007001390123427676,
+      "grid_points": 200001,
+      "coefficient_l1": 1.6510074204818368,
+      "sample_mean_error": -3.246935236421593e-08,
+      "sample_rmse": 0.0005245510700841688
+    },
+    {
+      "sampled_max_error": 0.007509843641975134,
+      "grid_points": 200001,
+      "coefficient_l1": 1.6865674197640994,
+      "sample_mean_error": 1.8662795172939733e-08,
+      "sample_rmse": 0.0005969316449908887
+    },
+    {
+      "sampled_max_error": 0.007670719186097056,
+      "grid_points": 200001,
+      "coefficient_l1": 1.67692094654312,
+      "sample_mean_error": 5.4040664015672935e-08,
+      "sample_rmse": 0.0006408708083162494
+    },
+    {
+      "sampled_max_error": 0.005233053721750207,
+      "grid_points": 200001,
+      "coefficient_l1": 1.7972908814472528,
+      "sample_mean_error": -3.978835839083678e-08,
+      "sample_rmse": 0.0007226402304386461
+    }
+  ],
+  "guard_pass": true,
+  "calibration": {
+    "rows": [
+      {
+        "image_id": 10,
+        "prediction": 109,
+        "exact_prediction": 109,
+        "matches_exact": true,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.10064495878503082,
+        "max_logit_error": 0.3901523996023588
+      },
+      {
+        "image_id": 11,
+        "prediction": 286,
+        "exact_prediction": 286,
+        "matches_exact": true,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.09601297024792496,
+        "max_logit_error": 0.4211355981082381
+      },
+      {
+        "image_id": 12,
+        "prediction": 371,
+        "exact_prediction": 370,
+        "matches_exact": false,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.08754485292550805,
+        "max_logit_error": 0.3771408161255696
+      },
+      {
+        "image_id": 13,
+        "prediction": 757,
+        "exact_prediction": 757,
+        "matches_exact": true,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.07415878333504629,
+        "max_logit_error": 0.24396624333356387
+      },
+      {
+        "image_id": 14,
+        "prediction": 686,
+        "exact_prediction": 686,
+        "matches_exact": true,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.06994597751634185,
+        "max_logit_error": 0.21402034210353182
+      },
+      {
+        "image_id": 15,
+        "prediction": 5,
+        "exact_prediction": 5,
+        "matches_exact": true,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.07536308259688847,
+        "max_logit_error": 0.23814817342033495
+      },
+      {
+        "image_id": 16,
+        "prediction": 577,
+        "exact_prediction": 577,
+        "matches_exact": true,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.08558884184935235,
+        "max_logit_error": 0.329957435792128
+      },
+      {
+        "image_id": 17,
+        "prediction": 21,
+        "exact_prediction": 21,
+        "matches_exact": true,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.09795950585455329,
+        "max_logit_error": 0.3291517526267439
+      },
+      {
+        "image_id": 18,
+        "prediction": 478,
+        "exact_prediction": 478,
+        "matches_exact": true,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.09801156365580059,
+        "max_logit_error": 0.28751199742077027
+      },
+      {
+        "image_id": 19,
+        "prediction": 821,
+        "exact_prediction": 821,
+        "matches_exact": true,
+        "valid": true,
+        "violations": [],
+        "logit_rmse": 0.1210651223148692,
+        "max_logit_error": 0.3998144678177349
+      }
+    ],
+    "matches": 9,
+    "valid": 10,
+    "total": 10,
+    "mean_logit_rmse": 0.09062956590813159
+  }
+}

@@ -13,6 +13,19 @@ inline bool consume_functional_option(const std::string &argument, int &index,
         options.functional_relu = true;
         return true;
     }
+    const std::string profile_option = "--functional-profile";
+    if (argument == profile_option || argument.rfind(profile_option + "=", 0) == 0)
+    {
+        if (argument == profile_option)
+        {
+            if (++index == argc) throw std::invalid_argument(profile_option + " requires a path");
+            options.functional_profile_path = argv[index];
+        }
+        else options.functional_profile_path = argument.substr(profile_option.size() + 1);
+        if (options.functional_profile_path.empty()) throw std::invalid_argument("empty functional profile path");
+        options.functional_relu = true;
+        return true;
+    }
     for (const std::string name : {"--functional-degree", "--functional-bound"})
     {
         if (argument != name && argument.rfind(name + "=", 0) != 0) continue;
@@ -46,6 +59,9 @@ inline bool consume_functional_option(const std::string &argument, int &index,
 
 inline void validate_functional_options(const ResNet18RunOptions &options)
 {
+    if (!options.functional_profile_path.empty() &&
+        (!options.functional_relu || options.functional_degree != 31 || options.functional_bound != 1.0))
+        throw std::invalid_argument("functional profile requires D31 and cannot override --functional-bound");
     if (!options.functional_relu) return;
     if (options.use_chebyshev_relu || options.use_single22_bootstrap)
         throw std::invalid_argument("functional ReLU cannot be combined with chebyshev471 or single22");

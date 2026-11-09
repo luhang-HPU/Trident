@@ -36,6 +36,7 @@ enum class StemPoolMode
     cerr << "Usage: " << argv0 << " START_IMAGE_ID END_IMAGE_ID [avgpool|maxpool]"
          << " [--relu=composite|chebyshev471]"
          << " [--functional-relu] [--functional-degree 15|31] [--functional-bound B]"
+         << " [--functional-profile PATH]"
          << endl;
     exit(1);
 }
@@ -122,6 +123,9 @@ struct PlainInferenceState
 
 PlainTensor checked_plain_relu(const PlainTensor &input, const ReluConfig &config, ostream &log)
 {
+    if (config.functional_profile)
+        log << "functional_site=" << config.functional_site << " bound=" << config.functional_bound
+            << " phase=" << config.functional_fit->phase << '\n';
     if (config.use_chebyshev || config.functional_fit)
     {
         const auto range = minmax_element(input.values.begin(), input.values.end());
@@ -165,7 +169,7 @@ void run_stem(PlainInferenceState &state, const ModelWeights &weights,
     ++state.conv_idx;
     ++state.bn_idx;
 
-    stem = checked_plain_relu(stem, relu_config, log);
+    stem = checked_plain_relu(stem, relu_config_for_site(relu_config, "stem.relu1"), log);
     if (stem_pool_mode == StemPoolMode::MaxPool)
     {
         stem = plain_max_pool2d(stem, 3, 2, 1);
@@ -197,7 +201,8 @@ void run_block(PlainInferenceState &state, const ModelWeights &weights, int stag
     ++state.conv_idx;
     ++state.bn_idx;
 
-    branch = checked_plain_relu(branch, relu_config, log);
+    const auto site_prefix = "layer" + to_string(stage_index + 1) + ".block" + to_string(block_index);
+    branch = checked_plain_relu(branch, relu_config_for_site(relu_config, site_prefix + ".relu1"), log);
 
     branch = apply_conv_bn(branch, out_channels, 1, 3, 3, weights.conv_weight.at(state.conv_idx),
                            weights.bn_bias.at(state.bn_idx),
@@ -222,7 +227,7 @@ void run_block(PlainInferenceState &state, const ModelWeights &weights, int stag
     }
 
     PlainTensor output = plain_add(branch, shortcut);
-    output = checked_plain_relu(output, relu_config, log);
+    output = checked_plain_relu(output, relu_config_for_site(relu_config, site_prefix + ".output_relu"), log);
     log_plain_tensor("plain block output", output, log);
     state.tensor = std::move(output);
 }
@@ -259,13 +264,15 @@ void run_plain_resnet18(size_t start_image_id, size_t end_image_id,
                         StemPoolMode stem_pool_mode, const ResNet18RunOptions &options)
 {
     const bool use_chebyshev = options.use_chebyshev_relu;
-    const ReluConfig relu_config = default_relu_config(
+    ReluConfig relu_config = default_relu_config(
         options.functional_relu ? functional_poseidon_plan(options.dnum,
             options.functional_degree, options.functional_bound) : default_poseidon_plan(3, use_chebyshev), use_chebyshev);
+    load_functional_profile(relu_config, options.functional_profile_path);
     fs::create_directories(result_dir());
     const string run_timestamp = make_run_timestamp();
     const string mode_suffix = options.functional_relu
-        ? "_functional_d" + to_string(options.functional_degree) : (use_chebyshev ? "_chebyshev471" : "");
+        ? "_functional_d" + to_string(options.functional_degree) +
+            functional_profile_log_suffix(relu_config) : (use_chebyshev ? "_chebyshev471" : "");
     const fs::path summary_path =
         result_dir() / ("resnet18_plain" + mode_suffix + "_label_" + to_string(start_image_id) + "_" +
                         to_string(end_image_id) + "_" + run_timestamp + ".txt");
@@ -276,12 +283,19 @@ void run_plain_resnet18(size_t start_image_id, size_t end_image_id,
     }
 
     cout << "Loading ResNet18 ImageNet parameters" << endl;
+    cout << "plain_summary: " << summary_path << endl;
     cout << "stem pool mode: " << stem_pool_mode_name(stem_pool_mode) << endl;
     cout << "ReLU mode: " << relu_mode_name(relu_config) << endl;
     summary << "relu_mode: " << relu_mode_name(relu_config) << '\n';
+    if (relu_config.functional_profile)
+    {
+        summary << "functional_profile=" << relu_config.functional_profile->source << '\n';
+        cout << "functional_profile=" << relu_config.functional_profile->source << endl;
+    }
     if (options.functional_relu)
         summary << "functional_degree=" << options.functional_degree
-                << ", bound=" << options.functional_bound << '\n';
+                << (relu_config.functional_profile ? ", bound=per_site, base_bound=" : ", bound=")
+                << options.functional_bound << '\n';
     ModelWeights weights = load_resnet18_parameters();
 
     size_t correct = 0;
@@ -298,7 +312,10 @@ void run_plain_resnet18(size_t start_image_id, size_t end_image_id,
             throw runtime_error("failed to open plain per-image result file");
         }
 
+        if (relu_config.functional_profile) image_log << setprecision(17);
         image_log << "image_id: " << image_id << '\n';
+        if (relu_config.functional_profile)
+            image_log << "functional_profile=" << relu_config.functional_profile->source << '\n';
         image_log << "log_file: " << image_log_path << '\n';
         image_log << "plain_relu_reference: homomorphic_polynomial\n";
         image_log << "relu_mode: " << relu_mode_name(relu_config) << '\n';

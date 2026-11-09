@@ -49,7 +49,13 @@ build-cpu-hoist/bin/resnet18_plain 0 0 --functional-degree 15 --functional-bound
 build-cpu-hoist/bin/resnet18_functional_relu_test 16 31 2
 ```
 
-默认全网 bound b=1，计算 `b*p(z/b)`；尚无逐位置校准表。
+默认全网 bound b=1，计算 `b*p(z/b)`。可选的 `--functional-profile PATH`
+支持17个激活位置分别配置bound和D31系数，明文参考与密文共用配置。
+原运行方式保持不变。实验配置、复现命令和预测一致性限制见
+[`FUNCTIONAL_PROFILES.zh-CN.md`](FUNCTIONAL_PROFILES.zh-CN.md)。
+2026-11-08：`distribution_d31`的图片5完整密文验证通过，17个激活位置/92次调用，
+明文与密文均预测53，最终logits最大误差8.65189e-5；墙钟58分57.79秒，峰值145.196 GiB。
+这是对冻结D31网络的一致性验证；同图精确ReLU预测52，近似网络与精确网络仍有差异。
 验证模式会拒绝越界的明文参考输入。精度应比较相同 average-pool 网络的精确 ReLU、
 冻结近似明文和密文结果，不能从 ResNet20 准确率推断 ImageNet 准确率。
 `--inference-only` 跳过中间明文/解密检查，沿用本目录现有的最终 logits 解密验证，

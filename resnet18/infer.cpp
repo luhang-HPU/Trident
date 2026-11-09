@@ -2722,10 +2722,14 @@ MultiplexedCipherGroup multiplexed_channel_bootstrap_then_relu(
         log_multiplexed_group_cipher_state(label + " functional input", input, runtime);
         MultiplexedCipherGroup output = input;
         const auto start = chrono::steady_clock::now();
-        output.packs = runtime.functional_relu->evaluate(input.packs,
+        if (relu_config.functional_site != resnet18_relu_sites().at(site))
+            throw invalid_argument("functional activation position/order mismatch");
+        output.packs = runtime.functional_relu->evaluate_site(relu_config.functional_site, input.packs,
             runtime.relin_keys, runtime.galois_keys,
             [&](size_t pack, unsigned input_level, double ms) {
                 resnet18_progress_log() << "functional_relu site=" << site
+                    << " name=" << relu_config.functional_site
+                    << " bound=" << relu_config.functional_bound << " phase=" << relu_config.functional_fit->phase
                     << " label=" << label << " pack=" << pack << "/" << input.packs.size()
                     << " input_level=" << input_level
                     << " output_level=" << runtime.functional_relu->plan().output_level()
@@ -4378,6 +4382,7 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
         static_cast<size_t>(kImageNetInputHeight * kImageNetInputWidth * kImageNetInputChannels);
     const string run_timestamp = make_run_timestamp();
     ReluConfig relu_config = default_relu_config(plan, options.use_chebyshev_relu);
+    load_functional_profile(relu_config, options.functional_profile_path);
     const size_t relu_input_level = options.functional_relu ? plan.functional_plan.transform_depth
         : post_bootstrap_relu_input_level(relu_config);
     const MockExecutionOptions mock_options = read_mock_execution_options();
@@ -4389,7 +4394,8 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
         result_dir() / (string(kResNet18ResultPrefix) +
                         (options.use_chebyshev_relu ? "_chebyshev471" : "") +
                         (options.use_single22_bootstrap ? "_single22" : "") +
-                        (options.functional_relu ? "_functional_d" + to_string(options.functional_degree) : "") +
+                        (options.functional_relu ? "_functional_d" + to_string(options.functional_degree) +
+                            functional_profile_log_suffix(relu_config) : "") +
                         "_run_" + to_string(start_image_id) +
                         "_" + to_string(end_image_id) + "_" + run_timestamp + ".txt");
     ofstream out_log(run_result_path);
@@ -4406,14 +4412,22 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
         runtime.functional_relu = make_shared<ResNet18FunctionalRelu>(runtime.context,
             plan.functional_plan, *relu_config.functional_fit,
             resnet18_root().parent_path() / "resnet20/functional_params/carrier_k12_d31.txt",
-            resnet18_parallel_thread_count(32));
+            resnet18_parallel_thread_count(32), relu_config.functional_profile);
         out_log << "functional_config: logN=" << plan.logN << " H=" << plan.secret_hamming_weight
-            << " degree=" << options.functional_degree << " bound=" << options.functional_bound
-            << " phase=" << relu_config.functional_fit->phase
+            << " degree=" << options.functional_degree
+            << (relu_config.functional_profile ? " base_bound=" : " bound=") << options.functional_bound
+            << (relu_config.functional_profile ? " base_phase=" : " phase=") << relu_config.functional_fit->phase
             << " dft_depth=" << plan.functional_plan.transform_depth
             << " nonlinear_depth=" << plan.functional_plan.nonlinear_depth()
             << " output_level=" << plan.functional_plan.output_level()
             << " security_profile=unassessed workers=private_evaluator_and_encoder\n";
+    }
+    if (relu_config.functional_profile)
+    {
+        out_log << "functional_profile=" << relu_config.functional_profile->source << '\n';
+        for (const auto &site : relu_config.functional_profile->sites)
+            out_log << "functional_profile_site=" << site.name << " bound=" << site.bound
+                << " phase=" << site.fit->phase << " coefficients=" << site.coefficient_path << '\n';
     }
     resnet18_progress_log() << "Poseidon slot count: " << runtime.slot_count << endl;
     resnet18_progress_log() << "Poseidon scale: " << runtime.scale << endl;
@@ -4568,7 +4582,7 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                              weights.bn_running_var.at(0), weights.bn_weight.at(0),
                              kBatchNormEpsilon, kResNet18Boundary);
         PlainTensor plain_conv1_relu =
-            plain_polynomial_relu_reference(plain_conv1_bn, relu_config);
+            plain_polynomial_relu_reference(plain_conv1_bn, relu_config_for_site(relu_config, "stem.relu1"));
         PlainTensor plain_conv1_pool = plain_average_pool2d(plain_conv1_relu, 3, 2, 1);
 
         double stem_conv1_all_max_abs_error = -1.0;
@@ -4733,7 +4747,7 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                     ? "functional bootstrap + ReLU" : "homomorphic ReLU (first ReLU, no bootstrap)") << endl;
             const auto stem_relu_time_start = chrono::steady_clock::now();
             MultiplexedCipherGroup stem_relu_multiplex_k1_group =
-                multiplexed_channel_bootstrap_then_relu(stem_bn_multiplex_k1_group, plan.logN, relu_config, runtime, "stem ReLU", false, mock_options);
+                multiplexed_channel_bootstrap_then_relu(stem_bn_multiplex_k1_group, plan.logN, relu_config_for_site(relu_config, "stem.relu1"), runtime, "stem ReLU", false, mock_options);
             stem_relu_refresh_all_max_abs_error = multiplexed_group_max_abs_error(
                 stem_relu_multiplex_k1_group, plain_conv1_relu, runtime, &output,
                 "stem ReLU");
@@ -4847,9 +4861,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer1 block0 relu1 multiplexed k=2 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer1_block0_relu1_multiplex =
-                plain_polynomial_relu_reference(plain_layer1_block0_bn1_multiplex, relu_config);
+                plain_polynomial_relu_reference(plain_layer1_block0_bn1_multiplex, relu_config_for_site(relu_config, "layer1.block0.relu1"));
             MultiplexedCipherGroup layer1_block0_relu1_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer1_block0_bn1_multiplex_group, plan.logN, relu_config, runtime, "layer1 block0 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer1_block0_bn1_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer1.block0.relu1"), runtime, "layer1 block0 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
             layer1_block0_relu1_multiplex_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer1_block0_relu1_multiplex_group,
                                                 plain_layer1_block0_relu1_multiplex,
@@ -4939,9 +4953,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer1 block0 output relu multiplexed k=2 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer1_block0_output_multiplex =
-                plain_polynomial_relu_reference(plain_layer1_block0_add_multiplex, relu_config);
+                plain_polynomial_relu_reference(plain_layer1_block0_add_multiplex, relu_config_for_site(relu_config, "layer1.block0.output_relu"));
             MultiplexedCipherGroup layer1_block0_output_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer1_block0_add_multiplex_group, plan.logN, relu_config, runtime, "layer1 block0 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer1_block0_add_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer1.block0.output_relu"), runtime, "layer1 block0 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
             layer1_block0_output_multiplex_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer1_block0_output_multiplex_group,
                                                 plain_layer1_block0_output_multiplex,
@@ -5027,9 +5041,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer1 block1 relu1 multiplexed k=2 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer1_block1_relu1 =
-                plain_polynomial_relu_reference(plain_layer1_block1_bn1, relu_config);
+                plain_polynomial_relu_reference(plain_layer1_block1_bn1, relu_config_for_site(relu_config, "layer1.block1.relu1"));
             MultiplexedCipherGroup layer1_block1_relu1_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer1_block1_bn1_multiplex_group, plan.logN, relu_config, runtime, "layer1 block1 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer1_block1_bn1_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer1.block1.relu1"), runtime, "layer1 block1 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
             layer1_block1_relu1_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer1_block1_relu1_multiplex_group,
                                                 plain_layer1_block1_relu1, runtime,
@@ -5112,9 +5126,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer1 block1 output relu multiplexed k=2 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer1_block1_output =
-                plain_polynomial_relu_reference(plain_layer1_block1_add, relu_config);
+                plain_polynomial_relu_reference(plain_layer1_block1_add, relu_config_for_site(relu_config, "layer1.block1.output_relu"));
             MultiplexedCipherGroup layer1_block1_output_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer1_block1_add_multiplex_group, plan.logN, relu_config, runtime, "layer1 block1 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer1_block1_add_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer1.block1.output_relu"), runtime, "layer1 block1 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
             layer1_block1_output_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer1_block1_output_multiplex_group,
                                                 plain_layer1_block1_output, runtime,
@@ -5180,9 +5194,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer2 block0 relu1 multiplexed k=4 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer2_block0_relu1 =
-                plain_polynomial_relu_reference(plain_layer2_block0_bn1, relu_config);
+                plain_polynomial_relu_reference(plain_layer2_block0_bn1, relu_config_for_site(relu_config, "layer2.block0.relu1"));
             MultiplexedCipherGroup layer2_block0_relu1_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer2_block0_bn1_multiplex_group, plan.logN, relu_config, runtime, "layer2 block0 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer2_block0_bn1_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer2.block0.relu1"), runtime, "layer2 block0 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
             layer2_block0_relu1_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(
                 layer2_block0_relu1_multiplex_group, plain_layer2_block0_relu1,
@@ -5300,9 +5314,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer2 block0 output ReLU multiplexed k=4 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer2_block0_output =
-                plain_polynomial_relu_reference(plain_layer2_block0_add, relu_config);
+                plain_polynomial_relu_reference(plain_layer2_block0_add, relu_config_for_site(relu_config, "layer2.block0.output_relu"));
             MultiplexedCipherGroup layer2_block0_output_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer2_block0_add_multiplex_group, plan.logN, relu_config, runtime, "layer2 block0 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer2_block0_add_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer2.block0.output_relu"), runtime, "layer2 block0 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
             layer2_block0_output_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer2_block0_output_multiplex_group,
                                                 plain_layer2_block0_output, runtime,
@@ -5366,9 +5380,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer2 block1 relu1 multiplexed k=4 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer2_block1_relu1 =
-                plain_polynomial_relu_reference(plain_layer2_block1_bn1, relu_config);
+                plain_polynomial_relu_reference(plain_layer2_block1_bn1, relu_config_for_site(relu_config, "layer2.block1.relu1"));
             MultiplexedCipherGroup layer2_block1_relu1_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer2_block1_bn1_multiplex_group, plan.logN, relu_config, runtime, "layer2 block1 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer2_block1_bn1_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer2.block1.relu1"), runtime, "layer2 block1 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
             layer2_block1_relu1_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer2_block1_relu1_multiplex_group,
                                                 plain_layer2_block1_relu1, runtime,
@@ -5448,9 +5462,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer2 block1 output ReLU multiplexed k=4 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer2_block1_output =
-                plain_polynomial_relu_reference(plain_layer2_block1_add, relu_config);
+                plain_polynomial_relu_reference(plain_layer2_block1_add, relu_config_for_site(relu_config, "layer2.block1.output_relu"));
             MultiplexedCipherGroup layer2_block1_output_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer2_block1_add_multiplex_group, plan.logN, relu_config, runtime, "layer2 block1 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer2_block1_add_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer2.block1.output_relu"), runtime, "layer2 block1 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
             layer2_block1_output_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer2_block1_output_multiplex_group,
                                                 plain_layer2_block1_output, runtime,
@@ -5516,9 +5530,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer3 block0 relu1 multiplexed k=8 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer3_block0_relu1 =
-                plain_polynomial_relu_reference(plain_layer3_block0_bn1, relu_config);
+                plain_polynomial_relu_reference(plain_layer3_block0_bn1, relu_config_for_site(relu_config, "layer3.block0.relu1"));
             MultiplexedCipherGroup layer3_block0_relu1_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer3_block0_bn1_multiplex_group, plan.logN, relu_config, runtime, "layer3 block0 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer3_block0_bn1_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer3.block0.relu1"), runtime, "layer3 block0 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
             layer3_block0_relu1_refresh_all_max_abs_error = multiplexed_group_max_abs_error(
                 layer3_block0_relu1_multiplex_group, plain_layer3_block0_relu1,
                 runtime, &output, "layer3 block0 relu1");
@@ -5635,9 +5649,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer3 block0 output ReLU multiplexed k=8 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer3_block0_output =
-                plain_polynomial_relu_reference(plain_layer3_block0_add, relu_config);
+                plain_polynomial_relu_reference(plain_layer3_block0_add, relu_config_for_site(relu_config, "layer3.block0.output_relu"));
             MultiplexedCipherGroup layer3_block0_output_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer3_block0_add_multiplex_group, plan.logN, relu_config, runtime, "layer3 block0 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer3_block0_add_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer3.block0.output_relu"), runtime, "layer3 block0 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
             layer3_block0_output_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer3_block0_output_multiplex_group,
                                                 plain_layer3_block0_output, runtime,
@@ -5701,9 +5715,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer3 block1 relu1 multiplexed k=8 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer3_block1_relu1 =
-                plain_polynomial_relu_reference(plain_layer3_block1_bn1, relu_config);
+                plain_polynomial_relu_reference(plain_layer3_block1_bn1, relu_config_for_site(relu_config, "layer3.block1.relu1"));
             MultiplexedCipherGroup layer3_block1_relu1_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer3_block1_bn1_multiplex_group, plan.logN, relu_config, runtime, "layer3 block1 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer3_block1_bn1_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer3.block1.relu1"), runtime, "layer3 block1 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
             layer3_block1_relu1_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer3_block1_relu1_multiplex_group,
                                                 plain_layer3_block1_relu1, runtime,
@@ -5783,9 +5797,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer3 block1 output ReLU multiplexed k=8 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer3_block1_output =
-                plain_polynomial_relu_reference(plain_layer3_block1_add, relu_config);
+                plain_polynomial_relu_reference(plain_layer3_block1_add, relu_config_for_site(relu_config, "layer3.block1.output_relu"));
             MultiplexedCipherGroup layer3_block1_output_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer3_block1_add_multiplex_group, plan.logN, relu_config, runtime, "layer3 block1 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer3_block1_add_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer3.block1.output_relu"), runtime, "layer3 block1 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
             layer3_block1_output_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer3_block1_output_multiplex_group,
                                                 plain_layer3_block1_output, runtime,
@@ -5843,9 +5857,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer4 block0 relu1 multiplexed k=16 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer4_block0_relu1 =
-                plain_polynomial_relu_reference(plain_layer4_block0_bn1, relu_config);
+                plain_polynomial_relu_reference(plain_layer4_block0_bn1, relu_config_for_site(relu_config, "layer4.block0.relu1"));
             MultiplexedCipherGroup layer4_block0_relu1_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer4_block0_bn1_multiplex_group, plan.logN, relu_config, runtime, "layer4 block0 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer4_block0_bn1_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer4.block0.relu1"), runtime, "layer4 block0 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
             layer4_block0_relu1_refresh_all_max_abs_error = multiplexed_group_max_abs_error(
                 layer4_block0_relu1_multiplex_group, plain_layer4_block0_relu1,
                 runtime, &output, "layer4 block0 relu1");
@@ -5954,9 +5968,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer4 block0 output ReLU multiplexed k=16 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer4_block0_output =
-                plain_polynomial_relu_reference(plain_layer4_block0_add, relu_config);
+                plain_polynomial_relu_reference(plain_layer4_block0_add, relu_config_for_site(relu_config, "layer4.block0.output_relu"));
             MultiplexedCipherGroup layer4_block0_output_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer4_block0_add_multiplex_group, plan.logN, relu_config, runtime, "layer4 block0 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer4_block0_add_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer4.block0.output_relu"), runtime, "layer4 block0 output relu", kBootstrapBeforeReluExceptFirst, mock_options);
             layer4_block0_output_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer4_block0_output_multiplex_group,
                                                 plain_layer4_block0_output, runtime,
@@ -6012,9 +6026,9 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer4 block1 relu1 multiplexed k=16 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer4_block1_relu1 =
-                plain_polynomial_relu_reference(plain_layer4_block1_bn1, relu_config);
+                plain_polynomial_relu_reference(plain_layer4_block1_bn1, relu_config_for_site(relu_config, "layer4.block1.relu1"));
             MultiplexedCipherGroup layer4_block1_relu1_multiplex_group =
-                multiplexed_channel_bootstrap_then_relu(layer4_block1_bn1_multiplex_group, plan.logN, relu_config, runtime, "layer4 block1 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
+                multiplexed_channel_bootstrap_then_relu(layer4_block1_bn1_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer4.block1.relu1"), runtime, "layer4 block1 relu1", kBootstrapBeforeReluExceptFirst, mock_options);
             layer4_block1_relu1_refresh_all_max_abs_error =
                 multiplexed_group_max_abs_error(layer4_block1_relu1_multiplex_group,
                                                 plain_layer4_block1_relu1, runtime,
@@ -6086,10 +6100,10 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 << "layer4 block1 output ReLU multiplexed k=16 bootstrap + homomorphic ReLU evaluation"
                 << endl;
             PlainTensor plain_layer4_block1_output =
-                plain_polynomial_relu_reference(plain_layer4_block1_add, relu_config);
+                plain_polynomial_relu_reference(plain_layer4_block1_add, relu_config_for_site(relu_config, "layer4.block1.output_relu"));
             MultiplexedCipherGroup layer4_block1_output_multiplex_group =
                 multiplexed_channel_bootstrap_then_relu(
-                    layer4_block1_add_multiplex_group, plan.logN, relu_config,
+                    layer4_block1_add_multiplex_group, plan.logN, relu_config_for_site(relu_config, "layer4.block1.output_relu"),
                     runtime, "layer4 block1 output relu",
                     kBootstrapBeforeReluExceptFirst, mock_options,
                     true /* preserve levels needed by the current head */);

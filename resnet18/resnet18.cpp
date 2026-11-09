@@ -17,6 +17,7 @@ namespace
                  " [--bootstrap=legacy|single22]"
                  " [--conv-plaintext-cache-mb=N]"
                  " [--functional-relu] [--functional-degree 15|31] [--functional-bound B]"
+                 " [--functional-profile PATH]"
               << std::endl;
     std::exit(1);
 }

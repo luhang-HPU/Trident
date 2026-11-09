@@ -61,6 +61,14 @@ target_include_directories(
 target_link_libraries(resnet18_plain poseidon_shared trident_functional_bootstrap)
 
 if(BUILD_TESTING)
+  add_executable(resnet18_functional_profile_test test_functional_profile.cpp)
+  target_link_libraries(resnet18_functional_profile_test PRIVATE resnet18_inference)
+  foreach(profile bounds_only.txt distribution_d31/profile.txt mean_d31/profile.txt sensitive_d31/profile.txt)
+    string(REPLACE "/" "_" profile_test_name "${profile}")
+    string(REPLACE ".txt" "" profile_test_name "${profile_test_name}")
+    add_test(NAME resnet18_functional_profile_${profile_test_name}
+      COMMAND resnet18_functional_profile_test "${CMAKE_CURRENT_SOURCE_DIR}/functional_profiles/${profile}" 10)
+  endforeach()
   add_executable(resnet18_functional_relu_test test_functional_relu.cpp)
   target_link_libraries(resnet18_functional_relu_test PRIVATE resnet18_inference)
   foreach(degree 15 31)

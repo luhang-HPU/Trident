@@ -3,6 +3,7 @@ build*
 *.log
 resnet20/result/
 resnet18/result/
+resnet18_859/result/
 resnet50/result/
 bash.txt
 qwen/pretrained_parameters/

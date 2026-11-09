@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 
 struct ResNet18RunOptions
 {
@@ -11,6 +12,7 @@ struct ResNet18RunOptions
     bool functional_relu = false;
     unsigned functional_degree = 31;
     double functional_bound = 1.0;
+    std::string functional_profile_path;
     std::size_t conv_plaintext_cache_mb = 2048;
 };
 

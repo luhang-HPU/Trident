@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
 
 constexpr std::size_t kResNet18LayerNum = 18;
@@ -30,10 +31,30 @@ constexpr std::size_t kResNet18ComputePrimeCount = 20;
 constexpr std::size_t kResNet18ChebyshevComputePrimeCount = 16;
 constexpr std::size_t kResNet18BootstrapPrimeCount = 14;
 
+struct FunctionalReluSite
+{
+    std::string name;
+    double bound;
+    std::filesystem::path coefficient_path;
+    std::shared_ptr<const trident::FrozenRelu> fit;
+};
+
+struct FunctionalReluProfile
+{
+    std::filesystem::path source;
+    std::vector<FunctionalReluSite> sites;
+    static std::shared_ptr<const FunctionalReluProfile> load(const std::filesystem::path &path);
+    const FunctionalReluSite &at(const std::string &name) const;
+};
+
+const std::vector<std::string> &resnet18_relu_sites();
+
 struct ReluConfig
 {
     std::shared_ptr<const trident::FrozenRelu> functional_fit;
     double functional_bound = 1.0;
+    std::shared_ptr<const FunctionalReluProfile> functional_profile;
+    std::string functional_site;
     bool use_chebyshev = false;
     bool use_single22_bootstrap = false;
     long comp_no = 0;
@@ -77,3 +98,6 @@ PoseidonInferPlan functional_poseidon_plan(std::size_t dnum = 3, unsigned degree
 ReluConfig default_relu_config(const PoseidonInferPlan &plan, bool use_chebyshev = false);
 const char *relu_mode_name(const ReluConfig &config);
 double configured_relu_plain(double input, const ReluConfig &config);
+void load_functional_profile(ReluConfig &config, const std::string &path);
+ReluConfig relu_config_for_site(const ReluConfig &config, const std::string &site);
+std::string functional_profile_log_suffix(const ReluConfig &config);
