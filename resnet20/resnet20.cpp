@@ -14,7 +14,7 @@ namespace
     std::cerr << "Usage: " << argv0
               << " START_IMAGE_ID END_IMAGE_ID [--inference-only] [--functional-relu]"
                  " [--functional-degree 15|31] [--log-n 15|16] [--dft-depth 2|3]"
-                 " [--functional-bound B]" << std::endl;
+                 " [--functional-bound B] [--fast] [--reference-kernels]" << std::endl;
     std::exit(1);
 }
 
@@ -60,6 +60,8 @@ int main(int argc, char **argv)
         {
             const std::string option(argv[i]);
             if (option == "--inference-only") options.inference_only = true;
+            else if (option == "--fast") { options.functional_relu=true; options.functional_degree=31; }
+            else if (option == "--reference-kernels") options.optimized=false;
             else if (option == "--functional-relu") options.functional_relu = true;
             else if (option == "--functional-degree" || option == "--log-n" ||
                      option == "--dft-depth" || option == "--functional-bound")

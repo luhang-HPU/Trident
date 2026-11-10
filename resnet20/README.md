@@ -1,5 +1,13 @@
 # ResNet20 Poseidon Inference
 
+第二轮共享分解、并行幂次/缓存和CtS联合调参已完成：3张配对平均210.27秒→172.92秒，减少17.8%；前10张与D31明文10/10一致。构建、运行与实测见[第二轮结果](OPTIMIZATION_V2_RESULTS.zh-CN.md)，单项收益见[消融与调参表](OPTIMIZATION_V2_TUNING.zh-CN.md)。
+
+2026-11-10：新增 `--fast` CPU 优化模式。运行 `Trident/build-resnet20-fast/resnet20 0 0 --fast`，
+融合模式默认 D31；编译、参数和测试说明见 [优化说明](OPTIMIZATION.zh-CN.md)，
+最新整网对照与配对测速见 [结果表](OPTIMIZATION_RESULTS.zh-CN.md)。
+本机3张串行配对实测：平均密文计算904.7秒 → 213.4秒，
+约4.24倍；优化版前10张与固定D31明文10/10一致。峰值RSS约55.5 GiB。
+
 这个目录实现了基于 Poseidon CKKS 的 CIFAR-10 ResNet20 密文推理流程。代码同时保留了一条明文参考路径，用来在调试时对照密文推理的中间结果和最终分类结果。
 
 ## 融合 ReLU bootstrap（实验实现）
@@ -51,7 +59,7 @@ OMP_NUM_THREADS=4 build-cpu-hoist/bin/resnet20 0 0 --functional-relu --functiona
 # D15 / 19-Q；近似精度尚未达标，适合电路实验
 OMP_NUM_THREADS=4 build-cpu-hoist/bin/resnet20 0 0 --functional-relu --functional-degree 15
 
-# 不执行中间/最终解密及明文参考的网络计时
+# 跳过中间解密和明文参考，最终解密在计时窗口之后执行
 OMP_NUM_THREADS=4 build-cpu-hoist/bin/resnet20 0 0 --functional-relu \
   --functional-degree 31 --inference-only
 ```
@@ -107,7 +115,7 @@ cmake --build build-cpu-hoist --target resnet20 -j4
 ./build-cpu-hoist/bin/resnet20 0 9
 ```
 
-只统计完整密态网络、不运行逐层明文参考、中间解密 preview 和最终 logits 解密：
+只统计完整密态网络，跳过逐层明文参考和中间解密 preview，最终 logits 解密位于计时窗口之后：
 
 ```bash
 ./build-cpu-hoist/bin/resnet20 0 0 --inference-only

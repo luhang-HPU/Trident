@@ -2,6 +2,10 @@ build*
 .vscode/
 *.log
 resnet20/result/
+resnet20_dnum4/result/
+resnet20_p1/result/
+__pycache__/
+*.py[cod]
 resnet18/result/
 resnet18_859/result/
 resnet50/result/

@@ -4,6 +4,9 @@
 #include "execution_mode.h"
 #include "infer_config.h"
 #include "infer_runtime.h"
+#include "parallel_utils.h"
+#include "rotation_plan.h"
+#include "parallel_keys.h"
 #include "parameter_loader.h"
 #include "plain_cnn.h"
 
@@ -158,8 +161,16 @@ void run_relu(TensorCipher &input, TensorCipher &output, PlainTensor &plain_inpu
     {
         const auto start = chrono::steady_clock::now();
         Ciphertext result;
+        auto previous=start;
+        auto observer=[&](const std::string& name,const Ciphertext& value){
+            const auto now=chrono::steady_clock::now();
+            log << "functional_stage site=" << ctx.functional_calls << " part=" << name
+                << " level=" << value.level() << " time_ms="
+                << chrono::duration<double,milli>(now-previous).count() << std::endl;
+            previous=now;
+        };
         ctx.functional->evaluate(input.cipher(), result, *runtime.evaluator,
-                                 runtime.relin_keys, runtime.galois_keys);
+                                 runtime.relin_keys, runtime.galois_keys,observer);
         output = TensorCipher(input.logn(), input.k(), input.h(), input.w(), input.c(),
                               input.t(), input.p(), result);
         log << "functional_relu site=" << ctx.functional_calls++ << " stage=" << stage
@@ -457,6 +468,7 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
     if (options.functional_relu)
     {
         plan.functional_relu = true;
+        plan.optimized = options.optimized;
         plan.logN = options.functional_log_n;
         plan.log_slots = plan.logN - 1;
         plan.init_p = plan.logN == 15 ? 4 : 8;
@@ -471,6 +483,7 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
         plan.logq_chain = plan.functional_plan.modulus_bits();
     }
     resnet20_execution::set_inference_only(options.inference_only);
+    resnet20_execution::set_optimized(plan.optimized);
     const string run_timestamp = make_run_timestamp() + (options.functional_relu
         ? "_functional_d" + to_string(options.functional_degree) : "_legacy");
     ReluConfig relu_config = default_relu_config(plan);
@@ -485,6 +498,15 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
             runtime.encoder, plan.functional_plan,
             trident::FrozenRelu::load(coefficients / ("relu_d" + to_string(options.functional_degree) + ".txt")),
             coefficients / "carrier_k12_d31.txt");
+        if(plan.optimized) {
+            functional->enable_parallel_dft(resnet20_bootstrap_threads());
+            auto rotations=resnet20_rotation_plan(plan.logN,functional->rotations());
+            const auto begin=chrono::steady_clock::now();
+            resnet20_parallel_galois_keys(runtime.context,runtime.secret_key,rotations,
+                resnet20_threads(),runtime.galois_keys);
+            cout << "direct_rotation_keys=" << rotations.size() << " workers=" << resnet20_threads()
+                 << " key_time_ms=" << chrono::duration<double,milli>(chrono::steady_clock::now()-begin).count() << endl;
+        }
         cout << "functional experimental profile: logN=" << plan.logN
              << " H=" << plan.secret_hamming_weight << " degree=" << options.functional_degree
              << " bound=" << options.functional_bound << " dft_depth=" << options.functional_dft_depth
@@ -541,6 +563,7 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
         output << "\n==================== run_start ====================\n";
         output << "image_id: " << image_id << '\n';
         output << "run_timestamp: " << run_timestamp << '\n';
+        output << "optimized: " << plan.optimized << " workers=" << (plan.optimized ? resnet20_threads():1) << '\n';
         output << "inference_only: " << (options.inference_only ? 1 : 0) << '\n';
         output << "log_file: " << image_result_path << '\n';
 
@@ -564,6 +587,8 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
                    << " phase=" << functional->approximation().phase
                    << " bound=" << plan.functional_plan.bound
                    << " dft_depth=" << plan.functional_plan.transform_depth
+                   << " cts_bsgs_log_ratio=" << functional->plan().cts_bsgs_log_ratio
+                   << " bootstrap_threads=" << (plan.optimized ? resnet20_bootstrap_threads() : 1)
                    << " nonlinear_depth=" << plan.functional_plan.nonlinear_depth()
                    << " security_profile=unassessed\n";
         output << "Q_primes:";
@@ -587,7 +612,8 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
 
         state.cipher = TensorCipher(static_cast<int>(plan.logN), 1, 32, 32, 3, 3,
                                     static_cast<int>(plan.init_p), image_slots,
-                                    runtime.encryptor, runtime.encoder, plan.log_scale);
+                                    runtime.encryptor, runtime.encoder, plan.log_scale,
+                                    plan.optimized ? plan.remaining_level : -1);
         output << "input ciphertext: level=" << cipher_chain_index(runtime, state.cipher.cipher())
                << ", scale=" << state.cipher.cipher().scale() << '\n';
         if (!options.inference_only && kLogPlainIntermediate)
@@ -639,7 +665,8 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
         const auto encrypted_inference_time_ms =
             chrono::duration_cast<chrono::milliseconds>(
                 encrypted_inference_end - encrypted_inference_start).count();
-        const int predicted_label = options.inference_only ? -1 : argmax_index(logits);
+        if(options.inference_only)logits=decode_real_slots(state.cipher,runtime,10);
+        const int predicted_label = argmax_index(logits);
         const int plain_predicted_label =
             options.inference_only ? -1 : argmax_index(plain_logits);
         const auto image_time_end = chrono::high_resolution_clock::now();
@@ -680,6 +707,10 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
             log_plain_logits(plain_logits, output);
             output << "plain predicted label: " << plain_predicted_label << '\n';
         }
+        output << "final_logits:" << std::setprecision(17);
+        for(double value:logits)output << ' ' << value;
+        output << std::setprecision(6) << '\n';
+        output << "functional_summary: calls=" << ctx.functional_calls << '\n';
         output << "encrypted inference time : "
                << encrypted_inference_time_ms << " ms\n";
         output << "image time : " << image_time_diff.count() << " ms" << endl;

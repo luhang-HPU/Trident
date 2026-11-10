@@ -11,6 +11,7 @@
 #include <vector>
 
 namespace trident {
+class ParallelDft;
 
 // Independent, frozen fixed-phase fit. sampled_error is not a certificate.
 struct FrozenRelu {
@@ -28,6 +29,7 @@ struct FunctionalBootstrapPlan {
     unsigned carrier_degree = 31;
     unsigned doublings = 3;
     unsigned carrier_bound = 12;
+    unsigned cts_bsgs_log_ratio = 1;
     // Extra application budget, e.g. ResNet18 pooling and scale alignment.
     unsigned extra_output_levels = 0;
     double bound = 1;
@@ -60,9 +62,11 @@ public:
         poseidon::EvaluatorCkksBase& evaluator, poseidon::CKKSEncoder& encoder,
         const poseidon::RelinKeys& relin, const poseidon::GaloisKeys& rotations,
         const FunctionalObserver& observer = {}) const;
+    void enable_parallel_dft(unsigned workers);
     const FunctionalBootstrapPlan& plan() const { return plan_; }
     const FrozenRelu& approximation() const { return approximation_; }
     std::vector<int> rotations() const;
+    const poseidon::LinearMatrixGroup& coeff_to_slot_matrices() const { return *cts_; }
 private:
     void prepare_target();
     const poseidon::PoseidonContext& context_;
@@ -73,6 +77,7 @@ private:
     std::shared_ptr<const poseidon::LinearMatrixGroup> cts_;
     std::shared_ptr<const poseidon::Polynomial> carrier_;
     poseidon::Polynomial harmonic_;
+    std::shared_ptr<ParallelDft> parallel_dft_;
 };
 
 } // namespace trident

@@ -1,4 +1,11 @@
 #include "encrypted_ops.h"
+#include "execution_mode.h"
+#include "parallel_utils.h"
+#include "poseidon/factory/poseidon_factory.h"
+#include <map>
+#include <memory>
+#include <sstream>
+#include <iostream>
 
 #include "poseidon/plaintext.h"
 
@@ -53,6 +60,49 @@ int log2_long(long value)
         ++exponent;
     }
     return exponent;
+}
+
+struct FastWorkers {
+    PoseidonContext context;
+    std::vector<std::unique_ptr<EvaluatorCkksBase>> evaluators;
+    std::vector<std::unique_ptr<CKKSEncoder>> encoders;
+    explicit FastWorkers(const PoseidonContext& ctx):context(ctx) {
+        for(unsigned i=0;i<resnet20_threads();++i){
+            evaluators.push_back(PoseidonFactory::get_instance()->create_ckks_evaluator(context));
+            encoders.push_back(std::make_unique<CKKSEncoder>(context));
+        }
+    }
+};
+FastWorkers& fast_workers(CKKSEncoder& encoder) {
+    static thread_local std::unique_ptr<FastWorkers> workers;
+    if(!workers || workers->context.crt_context()!=encoder.context().crt_context())
+        workers=std::make_unique<FastWorkers>(encoder.context());
+    return *workers;
+}
+struct FastConvPlan {
+    std::vector<std::vector<std::vector<std::vector<double>>>> compact;
+    std::vector<std::vector<double>> select;
+    std::vector<std::vector<std::vector<Plaintext>>> kernels;
+    std::vector<Plaintext> selectors;
+    std::vector<double> source_weights,source_variance,source_gain;
+    double epsilon=0;
+};
+std::map<std::string,std::shared_ptr<FastConvPlan>>& conv_cache(){
+    static thread_local std::map<std::string,std::shared_ptr<FastConvPlan>> cache;
+    return cache;
+}
+void trim_conv_cache() {
+    size_t bytes=0;
+    auto size=[](const FastConvPlan& plan){
+        size_t n=0;
+        for(const auto& a:plan.kernels)for(const auto& b:a)for(const auto& p:b)n+=p.coeff_count()*sizeof(uint64_t);
+        for(const auto& p:plan.selectors)n+=p.coeff_count()*sizeof(uint64_t);
+        return n;
+    };
+    auto& cache=conv_cache();for(const auto& [key,p]:cache)bytes+=size(*p);
+    size_t limit=8192ULL*1024*1024;
+    if(const char* mb=std::getenv("RESNET20_PLAINTEXT_CACHE_MB"))limit=std::stoull(mb)*1024*1024;
+    while(bytes>limit && !cache.empty()){auto it=cache.begin();bytes-=size(*it->second);cache.erase(it);}
 }
 
 void add_lazy_cipher(Ciphertext &accumulator, const Ciphertext &term, EvaluatorCkksBase &evaluator,
@@ -388,11 +438,32 @@ void multiplexed_convolution(
         throw std::out_of_range("output tensor packing exceeds slot capacity");
     }
 
+    const bool fast=resnet20_execution::optimized();
+    std::ostringstream key_stream;
+    key_stream << static_cast<const void*>(data.data()) << ':' << logn << ':' << ki << ':' << hi << ':' << wi
+        << ':' << ci << ':' << ti << ':' << pi << ':' << co << ':' << st << ':' << fh << ':' << fw;
+    for(auto word:cnn_in.cipher().parms_id())key_stream << ':' << word;
+    const std::string cache_key=key_stream.str();
+    std::shared_ptr<FastConvPlan> prepared;
+    if(fast){auto it=conv_cache().find(cache_key);if(it!=conv_cache().end())prepared=it->second;}
+    if(prepared && (prepared->source_weights!=data || prepared->source_variance!=running_var ||
+        prepared->source_gain!=constant_weight || prepared->epsilon!=epsilon))prepared.reset();
+    const bool cache_hit=bool(prepared);
+    if(!prepared){
+        prepared=std::make_shared<FastConvPlan>();
+        prepared->compact=decltype(prepared->compact)(fh,std::vector<std::vector<std::vector<double>>>(fw,std::vector<std::vector<double>>(q,std::vector<double>(n))));
+        prepared->select=std::vector<std::vector<double>>(co,std::vector<double>(n));
+        prepared->kernels=decltype(prepared->kernels)(fh,std::vector<std::vector<Plaintext>>(fw,std::vector<Plaintext>(q)));
+        prepared->selectors.resize(co);
+        prepared->source_weights=data;prepared->source_variance=running_var;
+        prepared->source_gain=constant_weight;prepared->epsilon=epsilon;
+    }
+    auto& compact_weight_vec=prepared->compact;
+    auto& select_one_vec=prepared->select;
+    if(!cache_hit){
     vector<vector<vector<vector<double>>>> weight(
         fh, vector<vector<vector<double>>>(fw, vector<vector<double>>(ci, vector<double>(co, 0.0))));
-    vector<vector<vector<vector<double>>>> compact_weight_vec(
-        fh, vector<vector<vector<double>>>(fw, vector<vector<double>>(q, vector<double>(n, 0.0))));
-    vector<vector<double>> select_one_vec(co, vector<double>(n, 0.0));
+
 
     for (int i1 = 0; i1 < fh; ++i1)
     {
@@ -460,6 +531,7 @@ void multiplexed_convolution(
         }
     }
 
+    }
     Ciphertext ctxt_in = cnn_in.cipher();
     vector<vector<Ciphertext>> ctxt_rot(fh, vector<Ciphertext>(fw, ctxt_in));
     if (fh % 2 == 0 || fw % 2 == 0)
@@ -467,6 +539,17 @@ void multiplexed_convolution(
         throw std::invalid_argument("fh and fw should be odd");
     }
 
+    if(fast){
+        std::vector<int> steps;std::vector<std::pair<int,int>> coordinates;
+        for(int y=0;y<fh;++y)for(int x=0;x<fw;++x){
+            int step=ki*ki*wi*(y-(fh-1)/2)+ki*(x-(fw-1)/2);
+            step=(step%n+n)%n;
+            if(step){steps.push_back(step);coordinates.emplace_back(y,x);}
+        }
+        CpuHoistWorkspace workspace;std::vector<Ciphertext> rotated;
+        evaluator.rotate_many_hoisted(ctxt_in,steps,gal_keys,workspace,rotated);
+        for(size_t i=0;i<rotated.size();++i)ctxt_rot[coordinates[i].first][coordinates[i].second]=std::move(rotated[i]);
+    }else{
     for (int i1 = 0; i1 < fh; ++i1)
     {
         for (int i2 = 0; i2 < fw; ++i2)
@@ -478,9 +561,10 @@ void multiplexed_convolution(
         }
     }
 
-    Ciphertext total_sum_high_scale;
-    for (int i9 = 0; i9 < q; ++i9)
-    {
+    }
+    std::vector<Ciphertext> group_results(q);
+    auto compute_group=[&](int i9,EvaluatorCkksBase& evaluator,CKKSEncoder& encoder){
+
         // All kernel terms have the same parms_id and scale. Accumulate them
         // before rescaling so a q-group pays for one rescale instead of one
         // rescale per kernel position.
@@ -489,7 +573,8 @@ void multiplexed_convolution(
         {
             for (int i2 = 0; i2 < fw; ++i2)
             {
-                Plaintext kernel_plain;
+                auto& kernel_plain=prepared->kernels[i1][i2][i9];
+                if(!fast || !kernel_plain.is_valid(encoder.context()))
                 encoder.encode(compact_weight_vec[i1][i2][i9],
                                ctxt_rot[i1][i2].parms_id(),
                                multiply_plain_scale(ctxt_rot[i1][i2], encoder),
@@ -561,16 +646,31 @@ void multiplexed_convolution(
                                (n / pi) * (j4 % pi) - j4 % ko - (j4 / (ko * ko)) * ko * ko * ho * wo -
                                    ((j4 % (ko * ko)) / ko) * ko * wo,
                                evaluator, gal_keys);
-            Plaintext select_plain;
+            auto& select_plain=prepared->selectors[j4];
+            if(!fast || !select_plain.is_valid(encoder.context()))
             encoder.encode(select_one_vec[j4], temp.parms_id(),
                            multiply_plain_scale(temp, encoder), select_plain);
             // Output placement and folded BN scaling are also linear. Keep
             // every output channel at high scale, then rescale the complete
             // output once instead of rescaling each channel independently.
             evaluator.multiply_plain_accumulate(
-                temp, select_plain, total_sum_high_scale);
+                temp, select_plain, group_results[i9]);
         }
+        };
+    if(fast){
+        auto& workers=fast_workers(encoder);
+        unsigned count=std::min<unsigned>(q,workers.evaluators.size());
+        resnet20_parallel_workers(count,[&](unsigned w){
+            for(int i=w;i<q;i+=count)compute_group(i,*workers.evaluators[w],*workers.encoders[w]);
+        });
+    }else for(int i=0;i<q;++i)compute_group(i,evaluator,encoder);
+    Ciphertext total_sum_high_scale=std::move(group_results[0]);
+    for(int i=1;i<q;++i)evaluator.add(total_sum_high_scale,group_results[i],total_sum_high_scale);
+    if(fast && !cache_hit){
+        prepared->compact.clear();prepared->select.clear();
+        conv_cache()[cache_key]=prepared;trim_conv_cache();
     }
+    if(fast)std::cout << "fast_conv cache_hit=" << cache_hit << " groups=" << q << std::endl;
 
     if (!total_sum_high_scale.is_valid())
     {
@@ -581,12 +681,16 @@ void multiplexed_convolution(
     if (!end)
     {
         Ciphertext sum = var;
+        if(fast){
+            for(int u=1;u<po;u*=2){Ciphertext temp;memory_save_rotate(sum,temp,-u*(n/po),evaluator,gal_keys);evaluator.add(sum,temp,sum);}
+        }else{
         for (int u6 = 1; u6 < po; ++u6)
         {
             Ciphertext temp = var;
             memory_save_rotate(temp, temp, -u6 * (n / po), evaluator, gal_keys);
             evaluator.add(sum, temp, sum);
-        }
+        }        }
+
         var = sum;
     }
 
@@ -881,6 +985,29 @@ void matrix_multiplication(const TensorCipher &cnn_in, TensorCipher &cnn_out,
     }
 
     Ciphertext ct = cnn_in.cipher();
+    Ciphertext sum;
+    if(resnet20_execution::optimized()){
+        // A fixed 8-wide BSGS decomposition replaces 72 direct FC rotations
+        // with 7 baby and at most 9 giant rotations, reusing encoded diagonals.
+        std::size_t hash=0;
+        for(double x:matrix)hash^=std::hash<double>{}(x)+0x9e3779b9+(hash<<6)+(hash>>2);
+        std::ostringstream key;
+        key << logn << ':' << q << ':' << r << ':' << hash;
+        for(auto word:ct.parms_id())key << ':' << word;
+        static thread_local std::map<std::string,std::pair<std::vector<double>,std::shared_ptr<MatrixPlain>>> cache;
+        auto& entry=cache[key.str()];
+        if(entry.first!=matrix){entry.first=matrix;entry.second.reset();}
+        auto& prepared=entry.second;
+        if(!prepared){
+            prepared=std::make_shared<MatrixPlain>();
+            std::map<int,std::vector<double>> diagonals;
+            for(int i=0;i<q+r-1;++i)diagonals[(r-1-i+static_cast<int>(n))%n]=W[i];
+            std::vector<int> rotations;
+            gen_linear_transform_bsgs(*prepared,rotations,encoder,diagonals,ct.level(),
+                multiply_plain_scale(ct,encoder),1,logn-1,8);
+        }
+        evaluator.multiply_by_diag_matrix_bsgs(ct,*prepared,sum,gal_keys);
+    }else{
     Ciphertext sum_high_scale;
     for (int s = 0; s < q + r - 1; ++s)
     {
@@ -895,8 +1022,9 @@ void matrix_multiplication(const TensorCipher &cnn_in, TensorCipher &cnn_out,
     {
         throw runtime_error("fully connected layer produced no encrypted terms");
     }
-    Ciphertext sum;
     evaluator.rescale_dynamic(sum_high_scale, sum, ct.scale());
+
+    }
 
     Plaintext bias_plain;
     encoder.encode(b, sum.parms_id(), sum.scale(), bias_plain);
@@ -913,11 +1041,11 @@ void memory_save_rotate(const Ciphertext &cipher_in, Ciphertext &cipher_out, int
     steps = (steps % n + n) % n;
     int first_step = 0;
 
-    if (34 <= steps && steps <= 55)
+    if (!resnet20_execution::optimized() && 34 <= steps && steps <= 55)
     {
         first_step = 33;
     }
-    else if (57 <= steps && steps <= 61)
+    else if (!resnet20_execution::optimized() && 57 <= steps && steps <= 61)
     {
         first_step = 33;
     }

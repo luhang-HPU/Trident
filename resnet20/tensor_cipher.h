@@ -23,7 +23,7 @@ public:
     TensorCipher() = default;
     TensorCipher(int logn, int k, int h, int w, int c, int t, int p,
                  const std::vector<double> &data, poseidon::Encryptor &encryptor,
-                 poseidon::CKKSEncoder &encoder, int logp);
+                 poseidon::CKKSEncoder &encoder, int logp, int initial_level = -1);
     TensorCipher(int logn, int k, int h, int w, int c, int t, int p,
                  const poseidon::Ciphertext &cipher);
 

@@ -54,7 +54,7 @@ PoseidonRuntime make_poseidon_runtime(const PoseidonInferPlan &plan)
     keygen.create_relin_keys(relin_keys);
 
     GaloisKeys galois_keys;
-    keygen.create_galois_keys(galois_keys);
+    if(!plan.optimized) keygen.create_galois_keys(galois_keys);
 
     BootstrapConfig bootstrap_config;
     bootstrap_config.boundary_k = 25;

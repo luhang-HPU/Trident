@@ -47,6 +47,7 @@ struct PoseidonInferPlan
     int remaining_level = 16;
     int boot_level = 14;
     bool functional_relu = false;
+    bool optimized = false;
     unsigned secret_hamming_weight = 5;
     trident::FunctionalBootstrapPlan functional_plan;
     std::vector<std::uint32_t> logq_chain;

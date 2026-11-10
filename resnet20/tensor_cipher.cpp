@@ -30,7 +30,7 @@ void validate_layout(int logn, int k, int h, int w, int c, int t, int p, size_t 
 
 TensorCipher::TensorCipher(int logn, int k, int h, int w, int c, int t, int p,
                            const vector<double> &data, Encryptor &encryptor,
-                           CKKSEncoder &encoder, int logp)
+                           CKKSEncoder &encoder, int logp, int initial_level)
 {
     if (k != 1)
     {
@@ -63,7 +63,9 @@ TensorCipher::TensorCipher(int logn, int k, int h, int w, int c, int t, int p,
     }
 
     Plaintext plain;
-    encoder.encode(slots, pow(2.0, logp), plain);
+    if(initial_level>=0)
+        encoder.encode(slots,encoder.context().crt_context()->parms_id_map().at(initial_level),pow(2.0,logp),plain);
+    else encoder.encode(slots, pow(2.0, logp), plain);
     encryptor.encrypt(plain, cipher_);
 }
 

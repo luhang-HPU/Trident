@@ -37,6 +37,7 @@ int main(int argc, char** argv) try {
     CKKSEncoder encoder(context);
     PreparedFunctionalBootstrap prepared(context, encoder, plan,
         FrozenRelu::load(root / ("relu_d" + std::to_string(degree) + ".txt")), root / "carrier_k12_d31.txt");
+    if(argc>6)prepared.enable_parallel_dft(std::stoul(argv[6]));
     KeyGenerator generator(context);
     PublicKey pk; generator.create_public_key(pk);
     RelinKeys relin; generator.create_relin_keys(relin);

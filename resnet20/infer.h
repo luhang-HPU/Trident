@@ -6,7 +6,8 @@ struct ResNet20RunOptions
 {
     bool inference_only = false;
     bool functional_relu = false;
-    unsigned functional_degree = 15;
+    bool optimized = true;
+    unsigned functional_degree = 31;
     unsigned functional_log_n = 15;
     unsigned functional_dft_depth = 2;
     double functional_bound = 1.0;

@@ -1,4 +1,5 @@
 #include "functional_bootstrap.h"
+#include "parallel_dft.h"
 #include "poseidon/advance/bootstrapper.h"
 
 #include <algorithm>
@@ -68,6 +69,7 @@ unsigned FunctionalBootstrapPlan::nonlinear_depth() const {
 void FunctionalBootstrapPlan::validate() const {
     require(transform_depth >= 2 && transform_depth <= 3, "supported DFT depths are 2 and 3");
     require(extra_output_levels <= 16, "unsupported extra application level budget");
+    require(cts_bsgs_log_ratio <= 4, "CtS BSGS log ratio must be 0..4");
     require(harmonic_degree == 15 || harmonic_degree == 31, "unsupported harmonic degree");
     require(carrier_degree == 31 && doublings == 3 && carrier_bound == 12,
         "carrier requires degree31, K12 and three squarings");
@@ -86,13 +88,18 @@ PreparedFunctionalBootstrap::PreparedFunctionalBootstrap(const PoseidonContext& 
     CKKSEncoder& encoder, const FunctionalBootstrapPlan& plan, FrozenRelu approximation,
     const std::filesystem::path& carrier_file)
     : context_(context), encoder_(encoder), plan_(plan), approximation_(std::move(approximation)) {
+    if(const char* ratio=std::getenv("RESNET20_CTS_BSGS_LOG_RATIO")){
+        size_t used=0;const std::string text(ratio);const auto n=std::stoul(text,&used);
+        require(used==text.size() && n<=4,"RESNET20_CTS_BSGS_LOG_RATIO must be 0..4");
+        plan_.cts_bsgs_log_ratio=static_cast<unsigned>(n);
+    }
     prepare_target();
     const auto& params = *context_.parameters_literal();
     // CtS has its 1/2 extraction factor; conjugate-add below recovers the real
     // coefficient half without mixing in the independent imaginary-half offsets.
     HomomorphicDFTMatrixLiteral cts_literal(encode, params.log_n(), params.log_slots(),
         plan_.max_level(), std::vector<uint32_t>(plan_.transform_depth, 1), true,
-        1.0 / plan_.carrier_bound, false, 1);
+        1.0 / plan_.carrier_bound, false, plan_.cts_bsgs_log_ratio);
     auto cts = std::make_shared<LinearMatrixGroup>();
     cts_literal.create(*cts, encoder_, 1);
     cts_ = std::move(cts);
@@ -174,6 +181,11 @@ void PreparedFunctionalBootstrap::prepare_target() {
             (plan_.bound / 2);
 }
 
+void PreparedFunctionalBootstrap::enable_parallel_dft(unsigned workers) {
+    if(workers<1 || workers>64) throw std::invalid_argument("invalid DFT worker count");
+    parallel_dft_=std::make_shared<ParallelDft>(context_,workers);
+}
+
 std::vector<int> PreparedFunctionalBootstrap::rotations() const {
     std::set<int> steps{0}; // conjugation
     steps.insert(stc_.rot_index().begin(), stc_.rot_index().end());
@@ -198,7 +210,8 @@ void PreparedFunctionalBootstrap::evaluate_with_encoder(const Ciphertext& input,
     Ciphertext value = input;
     evaluator.drop_modulus(value, value, plan_.transform_depth);
     check_level(value, plan_.transform_depth, plan_.application_scale, "input");
-    evaluator.dft(value, stc_, value, rotations);
+    if(parallel_dft_)parallel_dft_->evaluate(value, stc_, value, rotations);
+    else evaluator.dft(value, stc_, value, rotations);
     check_level(value, 0, plan_.application_scale, "StC");
     observe("stc", value);
     const double q0 = static_cast<double>(context_.parameters_literal()->q().front().value());
@@ -208,14 +221,16 @@ void PreparedFunctionalBootstrap::evaluate_with_encoder(const Ciphertext& input,
     raiser.mod_raise(value, raised);
     raised.scale() = q0; // raw coefficients/q0 = I + phase*z/b
     observe("modraise", raised);
-    evaluator.dft(raised, *cts_, value, rotations);
+    if(parallel_dft_)parallel_dft_->evaluate(raised, *cts_, value, rotations);
+    else evaluator.dft(raised, *cts_, value, rotations);
     Ciphertext conjugated;
     evaluator.conjugate(value, rotations, conjugated);
     evaluator.add(value, conjugated, value);
     const auto cts_level = plan_.max_level() - plan_.transform_depth;
     check_level(value, cts_level, q0, "CtS");
     observe("cts", value);
-    run_polynomial(*carrier_, value, value, q0, evaluator, relin, encoder);
+    if(parallel_dft_)parallel_dft_->evaluate_polynomial(*carrier_,value,value,q0,relin);
+    else run_polynomial(*carrier_, value, value, q0, evaluator, relin, encoder);
     check_level(value, cts_level - polynomial_depth(plan_.carrier_degree), q0, "carrier");
     observe("carrier", value);
     for (unsigned j = 0; j < plan_.doublings; ++j) {
@@ -223,7 +238,8 @@ void PreparedFunctionalBootstrap::evaluate_with_encoder(const Ciphertext& input,
         evaluator.rescale_dynamic(value, value, q0);
     }
     observe("periodic", value);
-    run_polynomial(harmonic_, value, value, plan_.application_scale, evaluator, relin, encoder);
+    if(parallel_dft_)parallel_dft_->evaluate_polynomial(harmonic_,value,value,plan_.application_scale,relin);
+    else run_polynomial(harmonic_, value, value, plan_.application_scale, evaluator, relin, encoder);
     evaluator.conjugate(value, rotations, conjugated);
     evaluator.add(value, conjugated, value);
     check_level(value, plan_.output_level(), plan_.application_scale, "output");
