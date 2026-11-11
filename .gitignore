@@ -9,6 +9,9 @@ __pycache__/
 resnet18/result/
 resnet18_859/result/
 resnet50/result/
+resnet50_fast/result/
+resnet50_858/result/
+resnet50_868/result/
 bash.txt
 qwen/pretrained_parameters/
 qwen/validation_output/
