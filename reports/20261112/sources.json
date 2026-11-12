@@ -1,0 +1,25 @@
+{
+  "updated": "2026-11-12",
+  "scope": "Historical 20261111 data plus verified ResNet20 881-bit C31/C23; no new ResNet18/50 measurements",
+  "sha256": {
+    "reports/20261111/parameters.json": "a5a1b504828a160e1ef86b3466a8a036387514658ec3e3dd060066ec3d54fc86",
+    "reports/20261111/parameters.csv": "84a39e681f2e83d3cc58d8a152da981778097cf149c1df6390f009964e63ef0a",
+    "reports/20261111/timings.csv": "0ec23d0a2d8ac8f534460e2f3479c8e0d5a9c750b23a64b3d96f13a632a0139d",
+    "reports/20261111/predictions.csv": "abb95649c09db1dcf4c9b6daf984e4da09a801e0c097413e625fb15c7197d147",
+    "reports/20261111/activation_calls.csv": "deb01e607de923a899b9cc5deab01450233a7dbad7e11e07261e8a7229ec2659",
+    "resnet20_dnum4_precision/parameters.json": "fb3fb74257aa4739b0549e93cfe1380cd5d60b34935b3599ce39c70b34b28c99",
+    "resnet20_dnum4_precision/validation-results.json": "e255f378837178dd311e1976801ce9af57223a90d94b3a16ff5ca6e070862571",
+    "resnet20_dnum4_precision/optimization-results.json": "8cf17c940ef5a127952d4c267fd2111c314892ff4fc5a8c78d486ac628d7aa5b",
+    "resnet20_dnum4_precision/carrier23-bound.json": "185ee1f56f2dd895c988495c0621f2a0443b2e1f87d7173dc7fd68d7a56d8b16"
+  },
+  "poseidon_commit": "f68fce2b9aaef48ee542754c879864b314249427",
+  "trident_commit": "5422c05fa1c0df37ef8f72180ca6d42f8d034ab3",
+  "counts": {
+    "parameters": 23,
+    "timings": 71,
+    "predictions": 71,
+    "activation_sites": 121,
+    "level_schedule": 30
+  },
+  "note": "Exact ReLU classes for new R20 rows reuse the same-input historical FP64 reference; original 20261111 files unchanged."
+}

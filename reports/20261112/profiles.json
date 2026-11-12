@@ -1,0 +1,46 @@
+[
+  {
+    "version": "R20-881-C31",
+    "carrier_degree": 31,
+    "carrier_doublings": 3,
+    "activation_degree": 31,
+    "mean_inference_seconds": 170.2733,
+    "max_logit_error": 0.005925919451318151,
+    "prediction_matches": 10,
+    "images": 10,
+    "correct_labels": 9,
+    "tolerance": 0.01,
+    "passed": true,
+    "warmup_excluded": true,
+    "cache_limit_mib": 16384,
+    "threads": {
+      "OMP_NUM_THREADS": 1,
+      "application": 8,
+      "bootstrap": 16,
+      "CtS_BSGS_log_ratio": 2
+    },
+    "source": "resnet20_dnum4_precision/validation-results.json"
+  },
+  {
+    "version": "R20-881-C23",
+    "carrier_degree": 23,
+    "carrier_doublings": 3,
+    "activation_degree": 31,
+    "mean_inference_seconds": 159.5777,
+    "max_logit_error": 0.006304021523530601,
+    "prediction_matches": 10,
+    "images": 10,
+    "correct_labels": 9,
+    "tolerance": 0.01,
+    "passed": true,
+    "warmup_excluded": true,
+    "cache_limit_mib": 16384,
+    "threads": {
+      "OMP_NUM_THREADS": 1,
+      "application": 8,
+      "bootstrap": 16,
+      "CtS_BSGS_log_ratio": 2
+    },
+    "source": "resnet20_dnum4_precision/optimization-results.json"
+  }
+]
