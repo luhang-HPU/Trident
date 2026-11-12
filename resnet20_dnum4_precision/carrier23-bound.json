@@ -1,0 +1,23 @@
+{
+  "carrier_degree": 23,
+  "source_carrier_degree": 31,
+  "activation_degree": 31,
+  "doublings": 3,
+  "K": 12,
+  "design_domain": [
+    -1,
+    1
+  ],
+  "bound": 1,
+  "precision_decimal_digits": 90,
+  "reference_carrier_approximation_error_estimate": 1.5947456694833085e-14,
+  "discarded_coefficients_l1": 2.3273063356243135e-08,
+  "periodic_difference_bound_estimate": 1.8618453718155475e-07,
+  "final_d31_difference_bound_estimate": 1.032271400460486e-06,
+  "excludes": "CKKS encryption/key-switching/rescaling/floating-point evaluation errors; complex inputs outside the real design interval",
+  "certificate": null,
+  "source_sha256": {
+    "Trident/resnet20/functional_params/carrier_k12_d31.txt": "dcf78d080a0c0fd1c1ed860949150754c40b1bf583a1fd8782d084029a93c71a",
+    "Trident/resnet20/functional_params/relu_d31.txt": "533d662c7d3b4aaa205dacc7a6a33d758f6625ba76be681a85e40b8845e5cdc0"
+  }
+}

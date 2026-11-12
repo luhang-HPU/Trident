@@ -15,3 +15,4 @@ resnet50_868/result/
 bash.txt
 qwen/pretrained_parameters/
 qwen/validation_output/
+resnet20_dnum4_precision/result/

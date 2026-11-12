@@ -93,5 +93,7 @@ OMP_NUM_THREADS=1 RESNET50_THREADS=16 RESNET50_BOOTSTRAP_THREADS=32 \
 每进程首张是冷缓存，没有额外整网预热。批量结果若使用多个进程，会逐行标明并发与
 线程配置；单张隔离延迟使用单独运行的图片0。
 
-保留的对照：`../resnet50_fast/`为N=65536迁移版，`../resnet50_858/`为较低精度的
-858-bit候选。两者均不能代替868-bit整网的验证记录。
+开发对照`resnet50_fast`（N=65536）与`resnet50_858`（较低精度的858-bit候选）
+已移出工作代码树，归档到Poseidon根目录的
+`test-results/cleanup-unused-resnet-20261111/Trident/`，不参与本版构建或运行。
+两者的历史参数和组件结果保存在三网汇总报告中，不能代替868-bit整网验证。

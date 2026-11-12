@@ -1,5 +1,7 @@
 # ResNet20：dnum=4、859-bit 运行版
 
+2026-11-12：本页保留859-bit历史配置。数值精度修复版已独立放在[resnet20_dnum4_precision](../resnet20_dnum4_precision/README.zh-CN.md)，N=32768、dnum=4、QP预算881 bit；前10张全部logits通过0.01门槛。
+
 独立目录，沿用 `../resnet20/` 的模型权重、CIFAR-10 数据、B=40 与冻结D31系数；
 原ResNet20与之前的优化版均保留。前10张的计时与明文对照已完成，见
 [结果表](RESULTS.zh-CN.md)。
