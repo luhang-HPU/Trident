@@ -22,14 +22,16 @@ int main(int argc,char **argv) try
     const bool operators_only=argc>2 && std::string(argv[2])=="--operators";
     const bool head_only=argc>2 && std::string(argv[2])=="--head";
     const bool stress_high_input=argc>2 && std::string(argv[2])=="--stress-high-input";
-    auto plan=functional_poseidon_plan(10,31);
-    require(plan.logN==15 && plan.logq_chain.size()==20,"wrong production ring/chain");
-    const auto p=logp_chain(20,10);
-    require(p==std::vector<std::uint32_t>({49,49}),"wrong special primes");
+    auto plan=functional_poseidon_plan(kResNet18CompactDnum,31);
+    require(plan.logN==kResNet18CompactLogN && plan.logq_chain.size()==20,"wrong production ring/chain");
+    const auto p=logp_chain(20,kResNet18CompactDnum);
+    require(p==std::vector<std::uint32_t>((20+kResNet18CompactDnum-1)/kResNet18CompactDnum,49),"wrong special primes");
     const auto qsum=std::accumulate(plan.logq_chain.begin(),plan.logq_chain.end(),0u);
-    require(qsum==761 && qsum+98==859,"wrong nominal QP budget");
-    require(validate_resnet18_859_layout()==std::vector<std::size_t>({64,16,8,4,2}),"wrong single-page layout");
-    if (logn<8 || logn>15) throw std::invalid_argument("component logN must be 8..15");
+    require(qsum==761 && qsum+49*p.size()==kResNet18CompactQPBits,"wrong nominal QP budget");
+    const std::vector<std::size_t> expected_layout = kResNet18CompactMaxPages==2
+        ? std::vector<std::size_t>{32,8,4,2,1} : std::vector<std::size_t>{64,16,8,4,2};
+    require(validate_resnet18_859_layout()==expected_layout,"wrong compact layout");
+    if (logn<8 || logn>static_cast<int>(kResNet18CompactLogN)) throw std::invalid_argument("component logN outside profile range");
     plan.logN=logn;plan.log_slots=logn-1;
     auto runtime=make_poseidon_runtime(plan,false);
     const auto key_data=runtime.context.crt_context()->key_context_data();
@@ -48,14 +50,14 @@ int main(int argc,char **argv) try
     KeyGenerator keys(runtime.context,runtime.secret_key);
     keys.create_relin_keys(runtime.relin_keys);
     if(!head_only) keys.create_galois_keys(activation.rotations(),runtime.galois_keys);
-    std::cout << "nominal_QP=859 actual_QP=" << key_data->total_coeff_modulus_bit_count()
+    std::cout << "nominal_QP=" << kResNet18CompactQPBits << " actual_QP=" << key_data->total_coeff_modulus_bit_count()
         << " logN=" << logn << " main_nonzero=" << nonzero
         << " low_sparse_key_bits=" << runtime.encapsulation->low_key_modulus_bits()
         << " sparse_digits=" << runtime.encapsulation->low_key_digit_count()
         << " input_encryption_level=" << (stress_high_input ? 19 : 4)
         << " security=unassessed\n";
     double maximum=0;
-    const std::vector<int> sites=(operators_only || head_only) ? std::vector<int>{} : (trace ? std::vector<int>{0} : (logn==15 ? std::vector<int>{0,13,16} : std::vector<int>{0,1,7,11,13,16}));
+    const std::vector<int> sites=(operators_only || head_only) ? std::vector<int>{} : (trace ? std::vector<int>{0} : (logn>=15 ? std::vector<int>{0,13,16} : std::vector<int>{0,1,7,11,13,16}));
     for (int site:sites)
     {
         const auto &selected=config.functional_profile->sites.at(site);

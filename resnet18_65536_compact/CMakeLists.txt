@@ -1,0 +1,36 @@
+cmake_minimum_required(VERSION 3.20)
+project(ResNet18_65536_Compact LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include(CTest)
+find_package(Threads REQUIRED)
+get_filename_component(POSEIDON_SOURCE_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(POSEIDON_SOURCE_DIR "${POSEIDON_SOURCE_DEFAULT}" CACHE PATH "Poseidon source")
+set(POSEIDON_BINARY_DIR "${POSEIDON_SOURCE_DEFAULT}/build-cpu-859-core" CACHE PATH "Existing Poseidon CPU build")
+find_library(POSEIDON_COMPACT_LIBRARY NAMES poseidon_shared PATHS "${POSEIDON_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
+add_library(poseidon_shared SHARED IMPORTED)
+set_target_properties(poseidon_shared PROPERTIES IMPORTED_LOCATION "${POSEIDON_COMPACT_LIBRARY}"
+  INTERFACE_INCLUDE_DIRECTORIES "${POSEIDON_SOURCE_DIR}/src;${POSEIDON_BINARY_DIR};${POSEIDON_SOURCE_DIR}/third_party/spdlog/include"
+  INTERFACE_LINK_LIBRARIES "gmp;Threads::Threads")
+
+set(COMPACT_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../resnet18_859")
+set(COMPACT_SOURCES infer_config.cpp infer_runtime.cpp final_logits.cpp parameter_loader.cpp
+  progress_log.cpp infer.cpp tensor_cipher.cpp encrypted_group_ops.cpp relu_approx.cpp
+  chebyshev_relu.cpp functional_relu.cpp encrypted_ops.cpp plain_cnn.cpp
+  functional_bootstrap.cpp sparse_encapsulation.cpp)
+list(TRANSFORM COMPACT_SOURCES PREPEND "${COMPACT_SOURCE}/")
+add_library(resnet18_65536_compact_inference STATIC ${COMPACT_SOURCES})
+target_include_directories(resnet18_65536_compact_inference PUBLIC "${COMPACT_SOURCE}")
+target_compile_definitions(resnet18_65536_compact_inference PUBLIC RESNET18_COMPACT_65536=1)
+target_link_libraries(resnet18_65536_compact_inference PUBLIC poseidon_shared)
+add_executable(resnet18_65536_compact "${COMPACT_SOURCE}/resnet18.cpp")
+target_link_libraries(resnet18_65536_compact PRIVATE resnet18_65536_compact_inference)
+add_executable(resnet18_65536_compact_plain "${COMPACT_SOURCE}/resnet18_plain.cpp")
+target_link_libraries(resnet18_65536_compact_plain PRIVATE resnet18_65536_compact_inference)
+if(BUILD_TESTING)
+  target_compile_definitions(resnet18_65536_compact_inference PRIVATE RESNET18_859_OPERATOR_TESTS)
+  add_executable(resnet18_65536_compact_test "${COMPACT_SOURCE}/test_859.cpp")
+  target_link_libraries(resnet18_65536_compact_test PRIVATE resnet18_65536_compact_inference)
+  add_test(NAME resnet18_65536_compact_components COMMAND resnet18_65536_compact_test 10)
+  set_tests_properties(resnet18_65536_compact_components PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;RESNET18_THREADS=2")
+endif()

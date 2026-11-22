@@ -4,6 +4,15 @@
 `functional_profiles/distribution_d31/profile.txt`。原版源码和原来的
 `build-cpu-hoist` 二进制保留。使用 AvgPool，B=20，不训练、不重新拟合 ReLU。
 
+本目录同时提供两个紧凑版本共享的实现，参数集中在 `compact_config.h`：
+
+- 本目录的默认构建：N=32768、dnum=10、QP预算859 bit、单页布局。
+- [N=65536紧凑版](../resnet18_65536_compact/README.zh-CN.md)：独立构建入口，
+  dnum=4、QP预算1006 bit、双页布局；通过目标专属编译定义选择配置。
+
+共享代码包含双页stem打包的层级修复及两种布局的组件回归。两个入口均在Trident
+目录中独立构建，不需要修改Poseidon根目录的CMake配置。
+
 ## 参数
 
 | 项目 | 配置 |

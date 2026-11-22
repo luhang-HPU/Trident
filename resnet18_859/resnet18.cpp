@@ -12,7 +12,7 @@ namespace
 [[noreturn]] void usage_and_exit(const char *argv0)
 {
     std::cerr << "Usage: " << argv0
-              << " START_IMAGE_ID END_IMAGE_ID [DNUM=10] [--inference-only]"
+              << " START_IMAGE_ID END_IMAGE_ID [DNUM=" << kResNet18CompactDnum << "] [--inference-only]"
                  " [--conv-plaintext-cache-mb=N]"
                  " [--functional-profile PATH]"
               << std::endl;
@@ -41,9 +41,9 @@ size_t parse_image_id(const char *value, const char *name)
 size_t parse_dnum(const char *value)
 {
     const size_t dnum = parse_image_id(value, "dnum");
-    if (dnum != 10)
+    if (dnum != kResNet18CompactDnum)
     {
-        throw std::invalid_argument("859-bit dnum must be 10");
+        throw std::invalid_argument("compact dnum must be " + std::to_string(kResNet18CompactDnum));
     }
     return dnum;
 }

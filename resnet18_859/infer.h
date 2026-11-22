@@ -1,12 +1,14 @@
 #pragma once
 
+#include "compact_config.h"
+
 #include <cstddef>
 #include <string>
 #include <vector>
 
 struct ResNet18RunOptions
 {
-    std::size_t dnum = 10;
+    std::size_t dnum = kResNet18CompactDnum;
     bool inference_only = false;
     bool use_chebyshev_relu = false;
     bool use_single22_bootstrap = false;

@@ -2,6 +2,7 @@
 
 #include "relu_approx.h"
 #include "functional_bootstrap.h"
+#include "compact_config.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +19,11 @@ constexpr int kImageNetInputChannels = 3;
 constexpr int kImageNetClassCount = 1000;
 constexpr int kResNet18FinalChannels = 512;
 constexpr const char *kResNet18ParameterDir = "resnet18_imagenet";
+#ifdef RESNET18_COMPACT_65536
+constexpr const char *kResNet18ResultPrefix = "resnet18_65536_compact_imagenet";
+#else
 constexpr const char *kResNet18ResultPrefix = "resnet18_859_imagenet";
+#endif
 constexpr double kResNet18Boundary = 20.0;
 constexpr double kBatchNormEpsilon = 1.0e-5;
 constexpr bool kEnableHomomorphicRelu = true;
@@ -93,7 +98,7 @@ std::vector<std::uint32_t> logq_chain(
 std::vector<std::uint32_t> logp_chain(std::size_t q_count, std::size_t dnum);
 PoseidonInferPlan default_poseidon_plan(std::size_t dnum = 3, bool use_chebyshev = false,
                                       bool use_single22_bootstrap = false);
-PoseidonInferPlan functional_poseidon_plan(std::size_t dnum = 10, unsigned degree = 31,
+PoseidonInferPlan functional_poseidon_plan(std::size_t dnum = kResNet18CompactDnum, unsigned degree = 31,
                                          double bound = 1.0);
 ReluConfig default_relu_config(const PoseidonInferPlan &plan, bool use_chebyshev = false);
 const char *relu_mode_name(const ReluConfig &config);

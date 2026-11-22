@@ -8,6 +8,7 @@ __pycache__/
 *.py[cod]
 resnet18/result/
 resnet18_859/result/
+resnet18_65536_compact/result/
 resnet50/result/
 resnet50_fast/result/
 resnet50_858/result/

@@ -12,20 +12,25 @@ void validate_resnet18_859_operators(PoseidonRuntime &runtime, bool stress_high_
     KeyGenerator keys(runtime.context, runtime.secret_key);
     keys.create_galois_keys(vector<int>(rotations.begin(), rotations.end()), runtime.galois_keys);
     vector<double> expected_pool(2);
-    vector<vector<double>> values(2, vector<double>(runtime.slot_count));
+    vector<vector<double>> values(input.packs.size(), vector<double>(runtime.slot_count));
+    const auto value_at = [&](int ch, int row, int col) {
+        return values[multiplexed_cipher_index_for_channel(input,ch)][multiplexed_slot_index(input,ch,row,col)];
+    };
     for (int ch = 0; ch < 2; ++ch)
     {
         for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c)
         {
             const double value = (ch + 1) * 0.1 + r * 0.01 - c * 0.02;
-            values[ch][multiplexed_slot_index(input, ch, r, c)] = value;
+            values[multiplexed_cipher_index_for_channel(input,ch)][multiplexed_slot_index(input, ch, r, c)] = value;
             expected_pool[ch] += value * kResNet18Boundary / 16;
         }
+    }
+    for (size_t pack=0;pack<input.packs.size();++pack) {
         Plaintext plain;
-        if(stress_high_input) runtime.encoder.encode(values[ch], runtime.scale, plain);
-        else runtime.encoder.encode(values[ch], runtime.context.crt_context()->parms_id_map().at(4), runtime.scale, plain);
-        runtime.encryptor.encrypt(plain, input.packs[ch]);
-        runtime.evaluator->drop_modulus(input.packs[ch], input.packs[ch], 4);
+        if(stress_high_input) runtime.encoder.encode(values[pack], runtime.scale, plain);
+        else runtime.encoder.encode(values[pack], runtime.context.crt_context()->parms_id_map().at(4), runtime.scale, plain);
+        runtime.encryptor.encrypt(plain, input.packs[pack]);
+        runtime.evaluator->drop_modulus(input.packs[pack], input.packs[pack], 4);
     }
     vector<double> weights(36), variance(2, 1.0), bn_scale(2, sqrt(1.0 + 1e-5));
     for (size_t i = 0; i < weights.size(); ++i) weights[i] = (static_cast<int>(i % 9) - 4) * 0.02;
@@ -33,7 +38,7 @@ void validate_resnet18_859_operators(PoseidonRuntime &runtime, bool stress_high_
     auto bsgs = multiplexed_fused_conv2d_bsgs(input, 2, 1, 3, 3, weights, variance, bn_scale, 1e-5, runtime);
     vector<double> image_values;
     for(int ch=0;ch<2;++ch) for(int r=0;r<4;++r) for(int c=0;c<4;++c)
-        image_values.push_back(values[ch][multiplexed_slot_index(input,ch,r,c)]);
+        image_values.push_back(value_at(ch,r,c));
     auto patches=encrypt_conv2d_im2col_patches(image_values,4,4,2,1,3,3,runtime,35);
     for(const auto &patch:patches.patches) if(patch.level()!=4) throw runtime_error("stem encryption must start at L4");
     auto channels=encrypted_conv2d_im2col_all_channels(patches,2,weights,variance,bn_scale,1e-5,runtime);
@@ -43,7 +48,7 @@ void validate_resnet18_859_operators(PoseidonRuntime &runtime, bool stress_high_
         double error = 0;
         for (int ch = 0; ch < 2; ++ch)
         {
-            const auto &cipher = result->packs.at(ch);
+            const auto &cipher = result->packs.at(multiplexed_cipher_index_for_channel(*result,ch));
             if (cipher.level() != (result == &bsgs ? 3 : 2) || abs(cipher.scale() / runtime.scale - 1) > 1e-10)
                 throw runtime_error("convolution level or exact scale mismatch");
             Plaintext plain; runtime.decryptor.decrypt(cipher, plain);
@@ -55,7 +60,7 @@ void validate_resnet18_859_operators(PoseidonRuntime &runtime, bool stress_high_
                 {
                     int ir = r + kh - 1, ic = c + kw - 1;
                     if (ir >= 0 && ir < 4 && ic >= 0 && ic < 4)
-                        expected += weights[18 * ch + 9 * src + 3 * kh + kw] * values[src][multiplexed_slot_index(input, src, ir, ic)];
+                        expected += weights[18 * ch + 9 * src + 3 * kh + kw] * value_at(src,ir,ic);
                 }
                 error = max(error, abs(decoded[multiplexed_slot_index(*result, ch, r, c)] - expected));
             }
@@ -80,12 +85,12 @@ void validate_resnet18_859_operators(PoseidonRuntime &runtime, bool stress_high_
         if(before_identity.empty())before_identity=std::move(decoded);
     };
     auto pooled = encrypted_multiplexed_head_average_pool(input, runtime.context.parameters_literal()->log_n(), 35, kResNet18Boundary, runtime,observe);
-    if (pooled.cipher().level() != 2 || runtime.ordinary_refresh_calls != 2)
-        throw runtime_error("head must refresh both source packs and drop to L2");
+    if (pooled.cipher().level() != 2 || runtime.ordinary_refresh_calls != input.packs.size())
+        throw runtime_error("head must refresh all source packs and drop to L2");
     Plaintext plain; runtime.decryptor.decrypt(pooled.cipher(), plain);
     vector<complex<double>> decoded; runtime.encoder.decode(plain, decoded);
     double pool_error = max(abs(decoded[0] - expected_pool[0]), abs(decoded[1] - expected_pool[1]));
-    cout << "operator=two_pack_head_pool max_error=" << pool_error << '\n';
+    cout << "operator=head_pool source_packs=" << input.packs.size() << " max_error=" << pool_error << '\n';
     if (!isfinite(pool_error) || pool_error > 1e-3) throw runtime_error("head page compaction mismatch");
     vector<double> fc_weights{0.1, -0.2, 0.3, 0.4, -0.5, 0.6}, bias{0.1, 0.2, -0.3};
     const auto ids = runtime.context.crt_context()->parms_id_map();

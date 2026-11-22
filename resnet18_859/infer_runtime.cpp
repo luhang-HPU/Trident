@@ -24,8 +24,8 @@ void validate_bootstrap_modulus_chain(const PoseidonInferPlan &plan)
         if (plan.use_single22_bootstrap || plan.secret_hamming_weight != 0 ||
             plan.log_scale != 35 || plan.log_slots != plan.logN - 1 ||
             plan.functional_plan.output_level() != 4 || plan.compute_prime_count != 4 ||
-            plan.boot_level != 15 || plan.logq_chain != plan.functional_plan.modulus_bits() || plan.dnum != 10)
-            throw std::invalid_argument("859-bit functional plan/context budget mismatch");
+            plan.boot_level != 15 || plan.logq_chain != plan.functional_plan.modulus_bits() || plan.dnum != kResNet18CompactDnum)
+            throw std::invalid_argument("compact functional plan/context budget mismatch");
         (void)logp_chain(plan.logq_chain.size(),plan.dnum);
         return;
     }

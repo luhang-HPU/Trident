@@ -59,8 +59,8 @@ inline bool consume_functional_option(const std::string &argument, int &index,
 
 inline void validate_functional_options(const ResNet18RunOptions &options)
 {
-    if (!options.functional_relu || options.functional_degree!=31 || options.dnum!=10 || options.functional_bound!=1.0)
-        throw std::invalid_argument("859-bit variant requires D31, dnum10 and per-site bounds");
+    if (!options.functional_relu || options.functional_degree!=31 || options.dnum!=kResNet18CompactDnum || options.functional_bound!=1.0)
+        throw std::invalid_argument("compact profile requires D31, configured dnum and per-site bounds");
     if (!options.functional_profile_path.empty() &&
         (!options.functional_relu || options.functional_degree != 31 || options.functional_bound != 1.0))
         throw std::invalid_argument("functional profile requires D31 and cannot override --functional-bound");

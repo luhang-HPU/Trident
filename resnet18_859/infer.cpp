@@ -605,8 +605,12 @@ MultiplexedCipherGroup make_multiplexed_shape(int h, int w, int c, int k,
     group.k = k;
     group.pages_per_cipher = 1;
     group.page_size = static_cast<size_t>(h * k) * static_cast<size_t>(w * k);
+    if (group.page_size != 0)
+        group.pages_per_cipher = static_cast<int>(min<size_t>(
+            kResNet18CompactMaxPages, slot_count / group.page_size));
     group.slot_count = slot_count;
-    if (group.page_size * static_cast<size_t>(group.pages_per_cipher) > slot_count)
+    if (group.page_size == 0 || group.pages_per_cipher == 0 ||
+        group.page_size * static_cast<size_t>(group.pages_per_cipher) > slot_count)
     {
         throw invalid_argument("859-bit single-page layout does not fit in ciphertext");
     }
@@ -916,15 +920,13 @@ MultiplexedCipherGroup pack_channel_group_as_multiplexed_k1(
             {
                 continue;
             }
-            Ciphertext masked = multiply_binary_mask_no_rescale(input.channels.at(channel),
-                                                                first_page_mask, runtime);
-            Ciphertext encrypted_zero;
-            runtime.encryptor.encrypt_zero(masked.parms_id(), encrypted_zero);
-            encrypted_zero.scale() = masked.scale();
-            runtime.evaluator->add_dynamic(masked, encrypted_zero, masked, runtime.encoder);
+            // Rotating the original channel then selecting the destination
+            // page is equivalent to selecting its first page before rotating.
+            // One destination mask keeps both branches at L2; two masks would
+            // spend an additional level only on the second packed channel.
             Ciphertext shifted;
             rotate_with_direct_key(
-                masked, shifted,
+                input.channels.at(channel), shifted,
                 -static_cast<long long>(static_cast<size_t>(page) * input.spatial_count),
                 runtime);
             Ciphertext target_page = multiply_binary_mask_no_rescale(
@@ -4383,13 +4385,14 @@ std::vector<std::size_t> validate_resnet18_859_layout()
     std::vector<std::size_t> counts;
     for (int stage=0;stage<5;++stage)
     {
-        auto shape=make_multiplexed_shape(h[stage],h[stage],c[stage],k[stage],16384);
-        std::vector<std::vector<bool>> used(shape.packs.size(),std::vector<bool>(16384,false));
+        const size_t slots = size_t{1} << (kResNet18CompactLogN - 1);
+        auto shape=make_multiplexed_shape(h[stage],h[stage],c[stage],k[stage],slots);
+        std::vector<std::vector<bool>> used(shape.packs.size(),std::vector<bool>(slots,false));
         for (int ch=0;ch<c[stage];++ch) for (int r=0;r<h[stage];++r) for (int col=0;col<h[stage];++col)
         {
             auto pack=multiplexed_cipher_index_for_channel(shape,ch);
             auto slot=multiplexed_slot_index(shape,ch,r,col);
-            if (slot>=16384 || used.at(pack).at(slot)) throw std::runtime_error("859-bit layout overlaps/overflows");
+            if (slot>=slots || used.at(pack).at(slot)) throw std::runtime_error("compact layout overlaps/overflows");
             used[pack][slot]=true;
         }
         counts.push_back(shape.packs.size());
@@ -6301,8 +6304,11 @@ void ResNet_imagenet_sparse(size_t start_image_id, size_t end_image_id,
             output << "functional_summary: sites=" << runtime.functional_sites
                 << " pack_calls=" << runtime.functional_pack_calls
                 << " ordinary_refresh_calls=" << runtime.ordinary_refresh_calls << '\n';
-            if (runtime.functional_sites != 17 || runtime.functional_pack_calls != 184 || runtime.ordinary_refresh_calls != 18)
-                throw runtime_error("859-bit ResNet18 must execute 17 sites / 184 fused calls / 18 identity refresh calls");
+            const auto layout = validate_resnet18_859_layout();
+            const size_t expected_fused = layout[0] + 4 * accumulate(layout.begin() + 1, layout.end(), size_t{0});
+            const size_t expected_refresh = layout[1] + layout[4];
+            if (runtime.functional_sites != 17 || runtime.functional_pack_calls != expected_fused || runtime.ordinary_refresh_calls != expected_refresh)
+                throw runtime_error("compact ResNet18 activation/refresh count does not match layout");
         }
         const long long encrypted_inference_time_ms =
             encrypted_inference_timer.elapsed_milliseconds();

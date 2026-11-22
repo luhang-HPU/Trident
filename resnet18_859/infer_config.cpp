@@ -133,7 +133,11 @@ fs::path relu_param_root()
 
 fs::path result_dir()
 {
+#ifdef RESNET18_COMPACT_65536
+    return fs::path(__FILE__).parent_path().parent_path() / "resnet18_65536_compact/result";
+#else
     return fs::path(__FILE__).parent_path() / "result";
+#endif
 }
 
 std::vector<std::uint32_t> logq_chain(std::size_t compute_prime_count)
@@ -155,7 +159,8 @@ std::vector<std::uint32_t> logp_chain(std::size_t q_count, std::size_t dnum)
     {
         throw std::invalid_argument("ResNet18 Q modulus chain must not be empty");
     }
-    if (dnum != 10) throw std::invalid_argument("859-bit variant requires dnum=10");
+    if (dnum != kResNet18CompactDnum)
+        throw std::invalid_argument("compact profile requires dnum=" + std::to_string(kResNet18CompactDnum));
 
     // Poseidon's hybrid key switching uses dnum = ceil(|Q| / |P|).
     const std::size_t p_count = (q_count + dnum - 1) / dnum;
@@ -187,8 +192,8 @@ PoseidonInferPlan functional_poseidon_plan(std::size_t dnum, unsigned degree, do
     PoseidonInferPlan plan;
     plan.functional_relu = true;
     plan.secret_hamming_weight = 0; // Actual main key is sampled uniformly ternary explicitly.
-    plan.logN = 15;
-    plan.log_slots = 14;
+    plan.logN = kResNet18CompactLogN;
+    plan.log_slots = plan.logN - 1;
     plan.log_scale = 35;
     plan.dnum = dnum;
     plan.functional_plan.bound = bound;
