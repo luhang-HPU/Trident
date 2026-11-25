@@ -1,0 +1,99 @@
+{
+  "passed": true,
+  "N": 32768,
+  "dnum": 4,
+  "Q_bits": [
+    38,
+    25,
+    24,
+    24,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38
+  ],
+  "P_bits": [
+    40,
+    40,
+    40,
+    40,
+    40
+  ],
+  "QP_budget": 881,
+  "q_count": 19,
+  "application_level": 3,
+  "post_modraise_depth": 15,
+  "images": [
+    0
+  ],
+  "warmup_per_mode": 1,
+  "threads": 8,
+  "bootstrap_threads": 16,
+  "encrypted_layout_conversion": true,
+  "plaintext_prefix": false,
+  "mock": false,
+  "measurements": [
+    {
+      "mode": "hybrid",
+      "inference_seconds": 161.902239209,
+      "max_logit_error": 0.0036697795023403756,
+      "prediction": 3,
+      "plain_prediction": 3,
+      "independent_plain_error": 4.3520742565306136e-14,
+      "neujeans_calls": 5,
+      "legacy_calls": 14,
+      "peak_rss_gib": 41.877925872802734,
+      "logits": [
+        -7.68090124709442,
+        2.8885079007088503,
+        2.1051265421655256,
+        25.52637205058932,
+        -7.25887875761622,
+        7.925582843227902,
+        -6.72106063195833,
+        -7.844678703566945,
+        -2.4582246097152556,
+        -6.46954491263307
+      ],
+      "passed": true
+    },
+    {
+      "mode": "baseline",
+      "inference_seconds": 157.826340978,
+      "max_logit_error": 0.0049192220299136835,
+      "prediction": 3,
+      "plain_prediction": 3,
+      "independent_plain_error": 4.3520742565306136e-14,
+      "neujeans_calls": 0,
+      "legacy_calls": 19,
+      "peak_rss_gib": 41.25943374633789,
+      "logits": [
+        -7.682623557174428,
+        2.8877988077597125,
+        2.1103193272675447,
+        25.52752701424523,
+        -7.259709096284393,
+        7.928951035702358,
+        -6.7229487363113005,
+        -7.842581607124185,
+        -2.4593951573979593,
+        -6.474010149514049
+      ],
+      "passed": true
+    }
+  ],
+  "time_reduction_percent": -2.582520893371121,
+  "scope": "One formal full encrypted forward per mode after one excluded warmup; mixed network replaces five stage3 convolutions, preserves fourteen legacy convolutions.",
+  "original_files_changed": []
+}

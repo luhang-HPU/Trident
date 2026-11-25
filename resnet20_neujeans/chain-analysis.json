@@ -1,0 +1,59 @@
+{
+  "scope": "fixed existing C23 + three squarings + D31; same prime widths and unchanged early stages",
+  "post_modraise_levels": {
+    "CtS": 2,
+    "carrier_C23": 5,
+    "squarings": 3,
+    "harmonic_D31": 5
+  },
+  "required_application_levels": 3,
+  "applications": {
+    "legacy_conv_and_StC": [
+      1,
+      2
+    ],
+    "CinS_entry_bridge_partial_and_fused": [
+      1,
+      1,
+      1
+    ],
+    "CinS_partial_and_fused": [
+      2,
+      1
+    ],
+    "CinS_head_pool_and_FC": [
+      1,
+      1
+    ]
+  },
+  "candidates": [
+    {
+      "q_count": 19,
+      "max_level": 18,
+      "nominal_Q_bits": 681,
+      "nominal_P_bits": 200,
+      "nominal_QP_bits": 881,
+      "output_level": 3,
+      "feasible_with_current_network": true
+    },
+    {
+      "q_count": 18,
+      "max_level": 17,
+      "nominal_Q_bits": 657,
+      "nominal_P_bits": 200,
+      "nominal_QP_bits": 857,
+      "output_level": 2,
+      "feasible_with_current_network": false
+    },
+    {
+      "q_count": 17,
+      "max_level": 16,
+      "nominal_Q_bits": 633,
+      "nominal_P_bits": 200,
+      "nominal_QP_bits": 833,
+      "output_level": 1,
+      "feasible_with_current_network": false
+    }
+  ],
+  "note": "Depth audit, not a ciphertext run of reduced chains; no general impossibility claim for redesigned circuits."
+}

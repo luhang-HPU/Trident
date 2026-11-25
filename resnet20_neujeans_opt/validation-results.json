@@ -1,0 +1,39 @@
+{
+  "recorded": "2026-11-22T18:16:54.631086+08:00",
+  "scope": "unit and actual-size plaintext matrix validation; whole-network timing recorded separately",
+  "tests_passed": 6,
+  "tests_total": 6,
+  "ctest_log": "test-results/resnet20-neujeans-opt-single-final-20261122/ctest.log",
+  "ctest_log_sha256": "4d10d173cdc7df6551d2db77e422441e79df3154e31fbe726a1d2827c5fff302",
+  "baseline_files_preserved": 63,
+  "actual_N32768_matrix_equivalence": [
+    {
+      "layout": 0,
+      "original_diagonals": 2952,
+      "coarse_diagonals": 256,
+      "combined_local_diagonals": 508,
+      "matrix_error": 8.9509e-16
+    },
+    {
+      "layout": 1,
+      "original_diagonals": 496,
+      "coarse_diagonals": 32,
+      "combined_local_diagonals": 508,
+      "matrix_error": 8.9509e-16
+    },
+    {
+      "layout": 2,
+      "original_diagonals": 496,
+      "coarse_diagonals": 32,
+      "combined_local_diagonals": 508,
+      "matrix_error": 6.71318e-16
+    }
+  ],
+  "unit_evidence": [
+    "identity_error=2.1574e-08",
+    "shared_skip_error=2.27739e-08 shared_main_error=8.47004e-09",
+    "entry_skip_error=2.73461e-08",
+    "head_error=5.79745e-08 output_level=2",
+    "stride2_linear_error=3.40182e-08 shared_residual_error=1.09265e-07 activation_error=1.17111e-07"
+  ]
+}

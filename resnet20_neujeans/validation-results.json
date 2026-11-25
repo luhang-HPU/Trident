@@ -1,0 +1,105 @@
+{
+  "passed": true,
+  "scope": "single encrypted stage3.block1.conv1 + functional D31; plaintext prefix only supplies test input; not full encrypted-network timing",
+  "N": 32768,
+  "dnum": 4,
+  "QP_budget": 881,
+  "Q_bits": [
+    38,
+    25,
+    24,
+    24,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38,
+    38
+  ],
+  "P_bits": [
+    40,
+    40,
+    40,
+    40,
+    40
+  ],
+  "phase": "0.47295",
+  "carrier_degree": 23,
+  "activation_degree": 31,
+  "input_level": 3,
+  "coefficient_level": 0,
+  "output_level": 3,
+  "model_image": 0,
+  "site": "stage3.block1.conv1",
+  "shape": [
+    8,
+    8,
+    64,
+    64
+  ],
+  "linear_oracle_error": 8.73816147252e-07,
+  "samples": [
+    {
+      "sample": 0,
+      "warmup": true,
+      "new_seconds": 7.727357708,
+      "baseline_seconds": 18.28216944,
+      "new_oracle_error": 1.21995554719e-05,
+      "baseline_oracle_error": 2.01195810364e-05,
+      "difference": 2.12878577062e-05,
+      "output_level": 3
+    },
+    {
+      "sample": 1,
+      "warmup": false,
+      "new_seconds": 7.396970913,
+      "baseline_seconds": 8.575794988,
+      "new_oracle_error": 1.21995554719e-05,
+      "baseline_oracle_error": 2.01195810364e-05,
+      "difference": 2.12878577062e-05,
+      "output_level": 3
+    },
+    {
+      "sample": 2,
+      "warmup": false,
+      "new_seconds": 7.307663585,
+      "baseline_seconds": 8.597267341,
+      "new_oracle_error": 1.21995554719e-05,
+      "baseline_oracle_error": 2.01195810364e-05,
+      "difference": 2.12878577062e-05,
+      "output_level": 3
+    },
+    {
+      "sample": 3,
+      "warmup": false,
+      "new_seconds": 7.147289712,
+      "baseline_seconds": 8.448547005,
+      "new_oracle_error": 1.21995554719e-05,
+      "baseline_oracle_error": 2.01195810364e-05,
+      "difference": 2.12878577062e-05,
+      "output_level": 3
+    }
+  ],
+  "environment": {
+    "OMP_NUM_THREADS": "1",
+    "RESNET20_THREADS": "8",
+    "RESNET20_BOOTSTRAP_THREADS": "16",
+    "RESNET20_PLAINTEXT_CACHE_MB": "16384"
+  },
+  "new_mean_seconds": 7.28397473667,
+  "baseline_mean_seconds": 8.54053644467,
+  "time_reduction_percent": 14.712913130699157,
+  "speedup": 1.1725104429143667,
+  "original_files_changed": [],
+  "encrypted_layout_conversion_included": false,
+  "full_encrypted_network": false
+}

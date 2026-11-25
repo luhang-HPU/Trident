@@ -1,0 +1,35 @@
+{
+  "preserved_files": 193,
+  "measurement_state_sha256": "8d55756734e10fc2f81ad77b9cb86d680b2b5c0227d6ae84ca8c026a522a5a8d",
+  "jobs": {
+    "two_level": {
+      "mean_inference_seconds": 715.6832408255,
+      "max_logit_error": 0.003840378326527727,
+      "peak_process_rss_GiB": 49.320343017578125,
+      "profile_seconds": {
+        "early_convolution_bn": 31.895939057,
+        "early_s2c_and_tail": 529.4345627605001,
+        "final_stage_linear": 36.1769415195,
+        "final_stage_tail": 116.34276101,
+        "head": 0.9453210955,
+        "other": 0.8877153829999429
+      },
+      "one_level_legacy_s2c_seconds": 276.394394811
+    },
+    "current_three_level": {
+      "mean_inference_seconds": 484.22300930949996,
+      "max_logit_error": 0.005031747051163382,
+      "peak_process_rss_GiB": 32.98834228515625,
+      "profile_seconds": {
+        "early_convolution_bn": 38.019903399499995,
+        "early_s2c_and_tail": 301.4357431165,
+        "final_stage_linear": 18.072508307,
+        "final_stage_tail": 124.5158949705,
+        "head": 1.099147924,
+        "other": 1.0798115919999702
+      }
+    }
+  },
+  "time_change_percent": 47.80033725494817,
+  "seconds_difference_per_image": 231.46023151600002
+}

@@ -1,0 +1,39 @@
+{
+  "measurement_state_sha256": "3c70d21a5816c29e1d91824cd87058182bd909c4280bf7c2c92ecef1882b6964",
+  "frozen_files": 185,
+  "preserved_baseline_files": 63,
+  "jobs": {
+    "optimized6": {
+      "mean_inference_seconds": 478.5839301615,
+      "formal_images": [
+        0,
+        1
+      ],
+      "max_logit_error": 0.005206347477167306,
+      "profile_seconds": {
+        "convolution_and_residual": 55.472283546499995,
+        "bootstrap": 420.97595498100003,
+        "head": 1.1018051135,
+        "other": 1.0338865204999763
+      },
+      "peak_process_rss_GiB": 32.98834228515625
+    },
+    "original": {
+      "mean_inference_seconds": 514.6285,
+      "formal_images": [
+        0,
+        1
+      ],
+      "max_logit_error": 0.004727260639892705,
+      "profile_seconds": {
+        "convolution_and_residual": 73.936,
+        "bootstrap": 436.53395,
+        "head": 1.9895,
+        "other": 2.169050000000027
+      },
+      "peak_process_rss_GiB": 37.465572357177734
+    }
+  },
+  "time_reduction_percent": 7.0039979982647775,
+  "seconds_saved_per_image": 36.044569838500024
+}
