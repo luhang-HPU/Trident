@@ -7,10 +7,12 @@
 #include "poseidon/encryptor.h"
 #include "poseidon/evaluator/evaluator_ckks_base.h"
 #include "poseidon/keygenerator.h"
+#include "poseidon/advance/silu_bootstrap.h"
 #include "poseidon/poseidon_context.h"
 
 #include <cstddef>
 #include <memory>
+#include <map>
 #include <string>
 
 namespace qwen::he
@@ -40,6 +42,12 @@ public:
     const std::string &operation_context() const;
     void set_operation_context(std::string value);
     std::size_t chain_index(const poseidon::Ciphertext &cipher) const;
+    poseidon::PreparedSiluBootstrap &prepared_silu_bootstrap(
+        const poseidon::SiluBootstrapProfile &profile,
+        const poseidon::SiluBootstrapPlan &plan,
+        double input_scale = 0.0);
+    std::size_t native_silu_bootstrap_count() const { return native_silu_bootstrap_count_; }
+    void record_native_silu_bootstrap() { ++native_silu_bootstrap_count_; }
 
     poseidon::PoseidonContext context;
     std::unique_ptr<poseidon::EvaluatorCkksBase> evaluator;
@@ -58,6 +66,8 @@ private:
     bool mock_attention_ = false;
     bool operation_logging_ = false;
     std::string operation_context_ = "decoder";
+    std::map<std::string, std::unique_ptr<poseidon::PreparedSiluBootstrap>> silu_bootstraps_;
+    std::size_t native_silu_bootstrap_count_ = 0;
 };
 
 HeRuntime make_he_runtime(const HeConfig &config);

@@ -45,6 +45,7 @@ void expect_tensor_near(const qwen::Tensor &actual,
     {
         const double difference =
             std::abs(actual.data()[index] - expected.data()[index]);
+        expect_true(std::isfinite(difference), message + " has nonfinite values");
         maximum = std::max(maximum, difference);
         square_sum += difference * difference;
     }

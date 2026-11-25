@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <cmath>
 #include <utility>
+#include <sstream>
+#include <iomanip>
 
 namespace qwen::he
 {
@@ -116,6 +118,49 @@ std::size_t HeRuntime::chain_index(const poseidon::Ciphertext &cipher) const
         throw std::runtime_error("Qwen HE ciphertext has an unknown parms_id");
     }
     return data->chain_index();
+}
+
+poseidon::PreparedSiluBootstrap &HeRuntime::prepared_silu_bootstrap(
+    const poseidon::SiluBootstrapProfile &profile,
+    const poseidon::SiluBootstrapPlan &plan, double input_scale)
+{
+    profile.validate();
+    plan.validate();
+    if (input_scale == 0) input_scale = scale();
+    if (!std::isfinite(input_scale) || input_scale <= 0)
+        throw std::invalid_argument("invalid functional bootstrap input scale");
+    // Cache by serialized contents, not by the address of a caller's profile.
+    std::ostringstream key;
+    key << std::setprecision(17) << plan.transform_depth << ',' << plan.harmonic_degree
+        << ',' << plan.extra_output_levels << ',' << plan.working_modulus_bits
+        << ',' << plan.guard_first_slot << ',' << input_scale
+        << ',' << profile.target << ',' << profile.center << ',' << profile.bound << ',' << profile.phase
+        << ',' << profile.constant;
+    for (auto v : profile.cosine) key << ',' << v;
+    for (auto v : profile.sine) key << ',' << v;
+    for (auto v : profile.carrier) key << ',' << v.real() << ',' << v.imag();
+    const auto name = key.str();
+    auto found = silu_bootstraps_.find(name);
+    if (found == silu_bootstraps_.end())
+    {
+        const poseidon::PreparedSiluBootstrap *reuse = nullptr;
+        for (const auto &[unused, candidate] : silu_bootstraps_)
+            if (candidate->plan().max_level() == plan.max_level() &&
+                candidate->plan().transform_depth == plan.transform_depth)
+            {
+                if (!reuse) reuse = candidate.get();
+                if (candidate->input_scale() == input_scale &&
+                    candidate->profile().bound == profile.bound &&
+                    candidate->profile().phase == profile.phase)
+                {
+                    reuse = candidate.get();
+                    break;
+                }
+            }
+        auto prepared = std::make_unique<poseidon::PreparedSiluBootstrap>(context, encoder, plan, profile, reuse, input_scale);
+        found = silu_bootstraps_.emplace(name, std::move(prepared)).first;
+    }
+    return *found->second;
 }
 
 HeRuntime make_he_runtime(const HeConfig &config)

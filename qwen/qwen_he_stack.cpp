@@ -46,6 +46,7 @@ ErrorMetrics compare(const qwen::Tensor &actual,
     {
         const double difference =
             std::abs(actual.data()[index] - expected.data()[index]);
+        if (!std::isfinite(difference)) throw std::runtime_error("nonfinite Qwen comparison");
         result.max_abs = std::max(result.max_abs, difference);
         square_sum += difference * difference;
     }
@@ -139,6 +140,7 @@ void print_usage(const char *program)
            " [--bootstrap-layers N]"
            " [--profile target|prototype|prototype-fast|prototype-mid|prototype-high|prototype-high13]"
            " [--tokens-per-cipher N]"
+           " [--silu-bootstrap-profile FILE_OR_LAYER_DIRECTORY]"
            " [--log-file PATH]\n";
 }
 
@@ -158,6 +160,7 @@ int main(int argc, char **argv)
         bool bootstrap_layers_set = false;
         std::size_t bootstrap_layers = 0;
         std::string profile = "target";
+        std::filesystem::path silu_bootstrap_profile;
         bool tokens_per_cipher_set = false;
         std::size_t tokens_per_cipher = 0;
         std::filesystem::path log_file =
@@ -199,6 +202,10 @@ int main(int argc, char **argv)
             else if (argument == "--input-ids")
             {
                 token_ids = parse_token_ids(argv[++index]);
+            }
+            else if (argument == "--silu-bootstrap-profile")
+            {
+                silu_bootstrap_profile = argv[++index];
             }
             else if (argument == "--max-layers")
             {
@@ -254,6 +261,9 @@ int main(int argc, char **argv)
         {
             throw std::invalid_argument("--model is required");
         }
+        if (!silu_bootstrap_profile.empty() && he_mode != "bootstrap-mock")
+            throw std::invalid_argument("--silu-bootstrap-profile currently requires --he-mode bootstrap-mock: SiLU uses native bootstrap; other refreshes remain explicit mock boundaries");
+        if (!silu_bootstrap_profile.empty()) profile = "functional-silu";
         if (bootstrap_layers_set && he_mode != "bootstrap")
         {
             throw std::invalid_argument(
@@ -400,6 +410,11 @@ int main(int argc, char **argv)
                 qwen::he::set_qwen25_05b_calibrated_bootstrap_scales(
                     approximation, layer);
             }
+            if (!silu_bootstrap_profile.empty())
+            {
+                approximation.functional_silu = qwen::he::load_functional_silu(silu_bootstrap_profile, layer);
+                approximation.mlp_input_refresh = layer_refresh_mode;
+            }
             polynomial = qwen::he::approximate_decoder_layer(
                 polynomial, weights.layers[layer], model_config,
                 approximation, 0,
@@ -436,6 +451,14 @@ int main(int argc, char **argv)
                                   : profile == "prototype-high13"
                                         ? qwen::he::prototype_high13_bootstrap_he_config()
                                         : qwen::he::target_he_config();
+        if (!silu_bootstrap_profile.empty())
+        {
+            he_config = qwen::he::functional_silu_he_config(*approximations.front().functional_silu);
+            for (const auto &approximation : approximations)
+                if (approximation.functional_silu->plan.modulus_bits() != he_config.log_q)
+                    throw std::invalid_argument("all layer SiLU profiles must use the same harmonic degree/level plan");
+            std::cout << "silu_implementation=native_fused_bootstrap other_refresh=decrypt_reencrypt experimental_context=true\n";
+        }
         if (tokens_per_cipher_set)
         {
             he_config.max_tokens_per_cipher = tokens_per_cipher;

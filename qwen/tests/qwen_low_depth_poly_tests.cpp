@@ -25,9 +25,9 @@ double maximum_absolute_error(const qwen::Tensor &lhs,
     {
         for (std::size_t column = 0; column < lhs.dim(1); ++column)
         {
-            maximum = std::max(
-                maximum,
-                std::abs(lhs.at(row, column) - rhs.at(row, column)));
+            const double difference = std::abs(lhs.at(row, column) - rhs.at(row, column));
+            if (!std::isfinite(difference)) throw std::runtime_error("nonfinite polynomial comparison");
+            maximum = std::max(maximum, difference);
         }
     }
     return maximum;

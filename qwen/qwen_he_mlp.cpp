@@ -4,6 +4,7 @@
 #include "he/encrypted_tensor.h"
 #include "he/he_config.h"
 #include "he/he_runtime.h"
+#include "he/functional_silu.h"
 #include "io/safetensors.h"
 #include "model/plain_attention.h"
 #include "model/qwen_config.h"
@@ -39,6 +40,7 @@ ErrorMetrics compare(const qwen::Tensor &actual, const qwen::Tensor &expected)
     {
         const double difference =
             std::abs(actual.data()[index] - expected.data()[index]);
+        if (!std::isfinite(difference)) throw std::runtime_error("nonfinite Qwen comparison");
         metrics.max_abs = std::max(metrics.max_abs, difference);
         square_sum += difference * difference;
     }
@@ -131,7 +133,7 @@ void print_metrics(const char *name, const ErrorMetrics &metrics)
 void print_usage(const char *program)
 {
     std::cout << "Usage: " << program
-              << " --model DIR [--token-id N]\n";
+              << " --model DIR [--token-id N] [--silu-bootstrap-profile FILE]\n";
 }
 
 } // namespace
@@ -141,6 +143,7 @@ int main(int argc, char **argv)
     try
     {
         std::filesystem::path model_directory;
+        std::filesystem::path silu_bootstrap_profile;
         std::size_t token_id = 9707;
         for (int index = 1; index < argc; ++index)
         {
@@ -157,6 +160,10 @@ int main(int argc, char **argv)
             if (argument == "--model")
             {
                 model_directory = argv[++index];
+            }
+            else if (argument == "--silu-bootstrap-profile")
+            {
+                silu_bootstrap_profile = argv[++index];
             }
             else if (argument == "--token-id")
             {
@@ -194,10 +201,17 @@ int main(int argc, char **argv)
         const qwen::Tensor exact_up =
             qwen::linear(mlp_input, up_weight);
 
-        const qwen::he::ApproximationConfig silu_config =
+        const auto functional = silu_bootstrap_profile.empty()
+            ? std::shared_ptr<const qwen::he::FunctionalSiluConfig>{}
+            : qwen::he::load_functional_silu(silu_bootstrap_profile);
+        qwen::he::ApproximationConfig silu_config =
             qwen::he::silu_config();
+        if (functional)
+            silu_config = {-functional->profile.bound, functional->profile.bound,
+                           static_cast<int>(functional->plan.harmonic_degree + 1)};
         const qwen::Tensor polynomial_silu =
-            qwen::he::approximate_silu_plain(exact_gate, silu_config);
+            functional ? qwen::he::approximate_functional_silu_plain(exact_gate, *functional)
+                       : qwen::he::approximate_silu_plain(exact_gate, silu_config);
         const qwen::Tensor exact_swiglu =
             qwen::swiglu(exact_gate, exact_up);
         const qwen::Tensor polynomial_swiglu =
@@ -217,7 +231,9 @@ int main(int argc, char **argv)
 
         const auto runtime_start = std::chrono::steady_clock::now();
         qwen::he::HeRuntime runtime =
-            qwen::he::make_he_runtime(qwen::he::debug_he_config());
+            qwen::he::make_he_runtime(functional
+                ? qwen::he::functional_silu_he_config(*functional)
+                : qwen::he::debug_he_config());
         const auto runtime_stop = std::chrono::steady_clock::now();
         const qwen::he::EncryptedTensor encrypted_input =
             qwen::he::encrypt_tensor(mlp_input, runtime);
@@ -244,8 +260,8 @@ int main(int argc, char **argv)
 
         const auto activation_start = std::chrono::steady_clock::now();
         const qwen::he::EncryptedTensor encrypted_silu =
-            qwen::he::encrypted_silu(
-                encrypted_gate, silu_config, runtime);
+            functional ? qwen::he::encrypted_functional_silu(encrypted_gate, *functional, runtime)
+                       : qwen::he::encrypted_silu(encrypted_gate, silu_config, runtime);
         const qwen::he::EncryptedTensor encrypted_swiglu =
             qwen::he::encrypted_multiply(
                 encrypted_silu, encrypted_up, runtime);
@@ -288,6 +304,8 @@ int main(int argc, char **argv)
                 .count();
         };
         std::cout << "Qwen CKKS real-checkpoint MLP validation\n"
+                  << "silu_implementation=" << (functional ? "native_fused_bootstrap" : "polynomial")
+                  << " native_silu_bootstraps=" << runtime.native_silu_bootstrap_count() << '\n'
                   << "stage=layer_0.post_attention_rmsnorm->gate/up->"
                      "polynomial_silu->swiglu->down token_id="
                   << token_id << '\n'

@@ -379,24 +379,14 @@ poseidon::Ciphertext encrypted_multiply_ciphertexts(
         runtime.evaluator->drop_modulus(rhs, rhs, lhs.parms_id());
     }
 
-    const double q_last = rescale_plain_scale(lhs, runtime);
-    const double balancing_value =
-        target_scale * q_last /
-        (lhs.scale() * rhs.scale());
-    if (!std::isfinite(balancing_value) || balancing_value <= 0.0)
-    {
-        throw std::runtime_error(
-            "Qwen HE ciphertext product cannot balance its scale");
-    }
-    poseidon::Ciphertext balanced_rhs;
-    runtime.evaluator->multiply_const(
-        rhs, balancing_value, 1.0, balanced_rhs, runtime.encoder);
-
     poseidon::Ciphertext product;
     runtime.evaluator->multiply_relin_dynamic(
-        lhs, balanced_rhs, product, runtime.relin_keys);
+        lhs, rhs, product, runtime.relin_keys);
     runtime.evaluator->rescale(product, product);
-    product.scale() = target_scale;
+    // Retain the actual scale lhs.scale()*rhs.scale()/q_last. Encoding the
+    // fractional correction at scale 1 rounds it to an integer; subsequently
+    // relabelling the result introduces a systematic message-value error.
+    // The native bootstrap normalizes this real scale in its StC matrix.
     return product;
 }
 
@@ -440,7 +430,7 @@ EncryptedTensor encrypted_bootstrap(const EncryptedTensor &input,
     {
         poseidon::Ciphertext prepared = cipher;
         const double value_scale = runtime.config().bootstrap_value_scale;
-        if (!poseidon::util::are_approximate<double>(value_scale, 1.0))
+        if (!poseidon::util::is_approximate<double>(value_scale, 1.0))
         {
             // Bootstrap's modular-reduction polynomial is calibrated for a
             // bounded message interval. Scale the CKKS message into that
@@ -457,7 +447,7 @@ EncryptedTensor encrypted_bootstrap(const EncryptedTensor &input,
             prepared = std::move(scaled);
         }
         while (prepared.scale() > runtime.scale() &&
-               !poseidon::util::are_approximate<double>(
+               !poseidon::util::is_approximate<double>(
                    prepared.scale(), runtime.scale()))
         {
             const auto context_data =
@@ -495,7 +485,7 @@ EncryptedTensor encrypted_bootstrap(const EncryptedTensor &input,
         runtime.evaluator->bootstrap(
             prepared, refreshed, runtime.relin_keys, runtime.galois_keys,
             runtime.encoder, config);
-        if (!poseidon::util::are_approximate<double>(
+        if (!poseidon::util::is_approximate<double>(
                 refreshed.scale(), runtime.scale()))
         {
             const auto context_data =
@@ -524,11 +514,11 @@ EncryptedTensor encrypted_bootstrap(const EncryptedTensor &input,
             normalized.scale() = runtime.scale();
             refreshed = std::move(normalized);
         }
-        if (!poseidon::util::are_approximate<double>(value_scale, 1.0))
+        if (!poseidon::util::is_approximate<double>(value_scale, 1.0))
         {
             poseidon::Ciphertext restored;
             const double rounded_scale = std::round(value_scale);
-            if (poseidon::util::are_approximate<double>(
+            if (poseidon::util::is_approximate<double>(
                     value_scale, rounded_scale) &&
                 rounded_scale >=
                     static_cast<double>(std::numeric_limits<int>::min()) &&
@@ -615,7 +605,7 @@ EncryptedTensor encrypted_refresh_at_scale(
             "Qwen encrypted refresh value scale must be positive");
     }
     if (mode != RefreshMode::bootstrap ||
-        poseidon::util::are_approximate<double>(value_scale, 1.0))
+        poseidon::util::is_approximate<double>(value_scale, 1.0))
     {
         return encrypted_refresh(input, mode, runtime);
     }

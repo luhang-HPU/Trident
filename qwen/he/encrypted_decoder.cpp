@@ -196,6 +196,7 @@ void EncryptedDecoderApproximationConfig::validate() const
     post_attention_inverse_sqrt.validate();
     attention.validate();
     silu.validate();
+    if (functional_silu) functional_silu->validate();
     const double scales[] = {
         input_norm_bootstrap_value_scale,
         query_key_bootstrap_value_scale,
@@ -478,7 +479,9 @@ Tensor approximate_decoder_layer(
     const Tensor activated_gate =
         approximation.exact_silu_reference
             ? silu(gate)
-            : approximate_silu_plain(
+            : approximation.functional_silu
+                ? approximate_functional_silu_plain(gate, *approximation.functional_silu)
+                : approximate_silu_plain(
                   gate, approximation.silu,
                   silu_overrides,
                   approximation.silu_feature_configs,
@@ -693,8 +696,14 @@ EncryptedTensor encrypted_decoder_layer(
                 mlp_input, weights.up_weight, nullptr, runtime);
         });
     trace_tensor(trace, "mlp_up", up);
+    if (approximation.functional_silu)
+        for (const auto &cipher : up.ciphertexts())
+            if (cipher.level() < approximation.functional_silu->plan.output_level() - 1)
+                throw std::invalid_argument("functional SiLU up projection lacks levels; refresh MLP input before gate/up projections");
     const EncryptedTensor activated_gate = logged_operation(
         "mlp_silu", gate, runtime, [&] {
+            if (approximation.functional_silu)
+                return encrypted_functional_silu(gate, *approximation.functional_silu, runtime);
             return encrypted_silu(
                 gate, approximation.silu,
                 silu_overrides,

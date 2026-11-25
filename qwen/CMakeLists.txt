@@ -35,6 +35,8 @@ set(
   QWEN_HE_SOURCES
   he/he_config.cpp
   he/he_runtime.cpp
+  he/functional_silu.cpp
+  he/compact_native.cpp
   he/encrypted_tensor.cpp
   he/encrypted_ops.cpp
   he/approximation.cpp
@@ -84,6 +86,28 @@ target_link_libraries(qwen_he_decode PRIVATE qwen_he_core)
 add_executable(qwen_he_generate qwen_he_generate.cpp)
 target_link_libraries(qwen_he_generate PRIVATE qwen_he_core)
 
+add_executable(qwen_he_compact qwen_he_compact.cpp)
+target_link_libraries(qwen_he_compact PRIVATE qwen_he_core)
+
+add_executable(qwen_validation_policy_tests tests/qwen_validation_policy_tests.cpp)
+target_link_libraries(qwen_validation_policy_tests PRIVATE qwen_plain_core)
+add_test(NAME qwen_validation_policy_tests COMMAND qwen_validation_policy_tests)
+
+add_executable(qwen_compact_native_tests tests/qwen_compact_native_tests.cpp)
+target_link_libraries(qwen_compact_native_tests PRIVATE qwen_he_core)
+add_test(NAME qwen_compact_native_tests COMMAND qwen_compact_native_tests
+  ${POSEIDON_SOURCE_DIR}/experiments/qwen_silu_bootstrap/profiles/silu_b8_d31.json
+  ${POSEIDON_SOURCE_DIR}/experiments/qwen_silu_bootstrap/profiles/identity_b8_d31.json
+  ${POSEIDON_SOURCE_DIR}/experiments/qwen_silu_bootstrap/profiles/rsqrt_layer0_probe_d31.json)
+
+add_executable(qwen_precision_tests tests/qwen_precision_tests.cpp)
+target_link_libraries(qwen_precision_tests PRIVATE qwen_he_core)
+add_test(NAME qwen_precision_tests COMMAND qwen_precision_tests
+  ${POSEIDON_SOURCE_DIR}/experiments/qwen_silu_bootstrap/profiles/silu_b8_d31.json
+  ${POSEIDON_SOURCE_DIR}/experiments/qwen_silu_bootstrap/profiles/identity_b4096_d31.json
+  ${POSEIDON_SOURCE_DIR}/experiments/qwen_silu_bootstrap/profiles/identity_b8_d31.json
+  ${POSEIDON_SOURCE_DIR}/experiments/qwen_silu_bootstrap/profiles/rsqrt_layer0_probe_d31.json 10)
+
 add_executable(qwen_he_bootstrap qwen_he_bootstrap.cpp)
 target_link_libraries(qwen_he_bootstrap PRIVATE qwen_he_core)
 
@@ -95,3 +119,21 @@ target_link_libraries(qwen_low_depth_poly_tests PRIVATE qwen_he_core)
 
 add_test(NAME qwen_he_tests COMMAND qwen_he_tests)
 add_test(NAME qwen_low_depth_poly_tests COMMAND qwen_low_depth_poly_tests)
+
+add_executable(qwen_functional_silu_tests tests/qwen_functional_silu_tests.cpp)
+target_link_libraries(qwen_functional_silu_tests PRIVATE qwen_he_core)
+add_executable(qwen_silu_benchmark benchmarks/qwen_silu_benchmark.cpp)
+target_link_libraries(qwen_silu_benchmark PRIVATE qwen_he_core)
+add_executable(qwen_silu_accuracy benchmarks/qwen_silu_accuracy.cpp)
+target_link_libraries(qwen_silu_accuracy PRIVATE qwen_he_core)
+foreach(mode layout width width32k decoder compat)
+  add_test(NAME qwen_functional_silu_${mode} COMMAND qwen_functional_silu_tests
+    ${POSEIDON_SOURCE_DIR}/experiments/qwen_silu_bootstrap/profiles/silu_b8_d31.json ${mode})
+endforeach()
+foreach(mode layout decoder)
+  add_test(NAME qwen_functional_silu_degree15_${mode} COMMAND qwen_functional_silu_tests
+    ${POSEIDON_SOURCE_DIR}/experiments/qwen_silu_bootstrap/profiles/silu_b2_d15.json ${mode})
+endforeach()
+add_custom_target(qwen_silu_validation DEPENDS
+  qwen_he_mlp qwen_he_stack qwen_he_generate
+  qwen_he_tests qwen_low_depth_poly_tests qwen_functional_silu_tests)

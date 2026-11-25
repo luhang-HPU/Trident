@@ -4,6 +4,7 @@
 #include "he/encrypted_attention.h"
 #include "he/encrypted_ops.h"
 #include "he/encrypted_tensor.h"
+#include "he/functional_silu.h"
 #include "model/plain_decoder.h"
 #include "model/qwen_config.h"
 
@@ -44,6 +45,8 @@ struct EncryptedDecoderApproximationConfig
     std::vector<ApproximationConfig> silu_feature_configs;
     std::map<std::size_t, std::vector<ApproximationConfig>>
         silu_feature_overrides;
+    // Explicit opt-in; legacy polynomial SiLU remains the default.
+    std::shared_ptr<const FunctionalSiluConfig> functional_silu;
 
     void validate() const;
 };
