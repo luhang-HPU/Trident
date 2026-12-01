@@ -1,6 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
+#include "poseidon/parameters_literal.h"
 #include <vector>
 
 namespace trident::resnet20_dnum4 {
@@ -9,6 +13,40 @@ namespace trident::resnet20_dnum4 {
 // The 881-bit budget is not a security certificate for the complete circuit.
 inline constexpr unsigned log_n = 15;
 inline constexpr unsigned dnum = 4;
+// Explicit fixed-dnum/legacy controls remain available for paired comparisons.
+inline unsigned configured_fixed_dnum() {
+  const char *value = std::getenv("RESNET20_FIXED_DNUM");
+  if (!value) return dnum;
+  std::size_t used = 0;
+  const std::string text(value);
+  const auto count = std::stoul(text, &used);
+  if (used != text.size() || (count != 0 && count != dnum))
+    throw std::invalid_argument("RESNET20_FIXED_DNUM must be 0 or 4 for this profile");
+  return static_cast<unsigned>(count);
+}
+inline void configure_keyswitch(poseidon::ParametersLiteral &params) {
+  const char *mode_env = std::getenv("RESNET20_HYBRID_MODE");
+  const std::string mode = mode_env ? mode_env :
+      (std::getenv("RESNET20_FIXED_DNUM") ? "fixed" : "adaptive");
+  if (mode == "adaptive") {
+    if (std::getenv("RESNET20_FIXED_DNUM"))
+      throw std::invalid_argument("adaptive HYBRID conflicts with RESNET20_FIXED_DNUM; unset it");
+    params.set_adaptive_dnum();
+  } else if (mode == "fixed") {
+    params.set_dnum(configured_fixed_dnum());
+  } else if (mode == "legacy") {
+    if (std::getenv("RESNET20_FIXED_DNUM") && configured_fixed_dnum() != 0)
+      throw std::invalid_argument("legacy HYBRID conflicts with RESNET20_FIXED_DNUM=4");
+    params.set_dnum(0);
+  } else {
+    throw std::invalid_argument("RESNET20_HYBRID_MODE must be adaptive, fixed or legacy");
+  }
+}
+inline const char *keyswitch_mode(const poseidon::ParametersLiteral &params) {
+  return params.adaptive_dnum() ? "adaptive_dnum_dynamic_p" :
+      (params.dnum() ? "fixed_dnum_dynamic_p" : "legacy_fixed_p");
+}
+
 inline constexpr unsigned modulus_budget_bits = 881;
 inline constexpr unsigned application_scale_bits = 38;
 inline constexpr unsigned bootstrap_scale_bits = 38;

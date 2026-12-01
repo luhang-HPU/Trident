@@ -1,4 +1,5 @@
 #include "infer_config.h"
+#include <cstdlib>
 
 namespace fs = std::filesystem;
 
@@ -24,6 +25,8 @@ fs::path relu_param_root()
 
 fs::path result_dir()
 {
+    if (const char *path = std::getenv("RESNET20_RESULT_DIR"))
+        return fs::path(path);
     return fs::path(__FILE__).parent_path() / "result";
 }
 

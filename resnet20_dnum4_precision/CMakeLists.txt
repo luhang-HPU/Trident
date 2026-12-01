@@ -7,7 +7,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   find_package(Threads REQUIRED)
   get_filename_component(POSEIDON_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
   set(POSEIDON_SOURCE_DIR "${POSEIDON_DEFAULT}" CACHE PATH "Poseidon source")
-  set(POSEIDON_BINARY_DIR "${POSEIDON_SOURCE_DIR}/build-resnet20-v2-core" CACHE PATH "Poseidon core build")
+  set(POSEIDON_BINARY_DIR "${POSEIDON_SOURCE_DIR}/build-cpu-hoist" CACHE PATH "Poseidon core build")
   find_library(POSEIDON_LIBRARY NAMES poseidon_shared PATHS "${POSEIDON_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
   add_library(poseidon_shared SHARED IMPORTED GLOBAL)
   set_target_properties(poseidon_shared PROPERTIES IMPORTED_LOCATION "${POSEIDON_LIBRARY}"
@@ -48,3 +48,15 @@ add_test(NAME dnum4_functional_parallel COMMAND resnet20_test_functional 10 31 2
 add_test(NAME dnum4_linear_ops COMMAND resnet20_test_fast_ops 12)
 
 add_test(NAME dnum4_legacy_carrier31 COMMAND resnet20_test_functional 10 31 2 2 1 4 31)
+
+add_test(NAME dnum4_fixed_p_compatibility COMMAND resnet20_test_functional 10 31 2 2 1)
+set_tests_properties(dnum4_fixed_p_compatibility PROPERTIES ENVIRONMENT "RESNET20_FIXED_DNUM=0")
+add_test(NAME dnum4_fixed_dnum_compatibility COMMAND resnet20_test_functional 10 31 2 2 1)
+set_tests_properties(dnum4_fixed_dnum_compatibility PROPERTIES ENVIRONMENT "RESNET20_FIXED_DNUM=4")
+
+if(BUILD_TESTING)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME dnum4_keyswitch_contract COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_keyswitch_contract.py)
+  endif()
+endif()

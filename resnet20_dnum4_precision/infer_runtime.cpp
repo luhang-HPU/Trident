@@ -45,9 +45,8 @@ PoseidonRuntime make_poseidon_runtime(const PoseidonInferPlan &plan)
     if(!plan.functional_relu || plan.logN!=15 || plan.log_scale!=trident::resnet20_dnum4::application_scale_bits || plan.secret_hamming_weight!=0)
         throw std::invalid_argument("dnum4-881-precision runtime requires its fixed functional profile");
     const auto p_bits=trident::resnet20_dnum4::p_bits();
-    if((plan.logq_chain.size()+p_bits.size()-1)/p_bits.size()!=4)
-        throw std::invalid_argument("dnum4 decomposition mismatch");
     ckks_param_literal.set_log_modulus(plan.logq_chain,p_bits);
+    trident::resnet20_dnum4::configure_keyswitch(ckks_param_literal);
 
     PoseidonFactory::get_instance()->set_device_type(DEVICE_SOFTWARE);
     auto context = PoseidonFactory::get_instance()->create_poseidon_context(ckks_param_literal);

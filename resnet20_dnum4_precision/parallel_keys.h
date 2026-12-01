@@ -1,6 +1,20 @@
 #pragma once
 #include "parallel_utils.h"
 #include "poseidon/keygenerator.h"
+inline void resnet20_merge_key_banks(poseidon::KSwitchKeys &destination,
+                                      poseidon::KSwitchKeys &source)
+{
+    destination.parms_id() = source.parms_id();
+    destination.set_active_base(source.active_q_count(), source.active_p_count());
+    if (destination.data().size() < source.data().size())
+        destination.data().resize(source.data().size());
+    for (std::size_t i = 0; i < source.data().size(); ++i)
+        if (!source.data()[i].empty())
+            destination.data()[i] = std::move(source.data()[i]);
+    for (auto &entry : source.level_keys())
+        resnet20_merge_key_banks(destination.level_keys()[entry.first], entry.second);
+}
+
 inline void resnet20_parallel_galois_keys(const poseidon::PoseidonContext &context,
                                           const poseidon::SecretKey &secret,
                                           const std::vector<int> &steps, unsigned workers,
@@ -19,13 +33,7 @@ inline void resnet20_parallel_galois_keys(const poseidon::PoseidonContext &conte
                                   poseidon::KeyGenerator generator(context, secret);
                                   generator.create_galois_keys(subset, partial[w]);
                               });
-    destination.parms_id() = partial.front().parms_id();
+    destination = {};
     for (auto &batch : partial)
-    {
-        if (destination.data().size() < batch.data().size())
-            destination.data().resize(batch.data().size());
-        for (size_t i = 0; i < batch.data().size(); ++i)
-            if (!batch.data()[i].empty())
-                destination.data()[i] = std::move(batch.data()[i]);
-    }
+        resnet20_merge_key_banks(destination, batch);
 }

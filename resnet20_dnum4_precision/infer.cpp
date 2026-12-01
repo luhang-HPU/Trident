@@ -511,8 +511,8 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
             auto rotations=resnet20_rotation_plan(plan.logN,functional->rotations());
             const auto begin=chrono::steady_clock::now();
             resnet20_parallel_galois_keys(runtime.context,runtime.secret_key,rotations,
-                resnet20_threads(),runtime.galois_keys);
-            cout << "direct_rotation_keys=" << rotations.size() << " workers=" << resnet20_threads()
+                resnet20_keygen_threads(),runtime.galois_keys);
+            cout << "direct_rotation_keys=" << rotations.size() << " workers=" << resnet20_keygen_threads()
                  << " key_time_ms=" << chrono::duration<double,milli>(chrono::steady_clock::now()-begin).count() << endl;
         }
         cout << "functional experimental profile: logN=" << plan.logN
@@ -523,7 +523,31 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
     }
     cout << "Poseidon slot count: " << runtime.slot_count << endl;
     cout << "Poseidon scale: " << runtime.scale << endl;
-    cout << "profile=dnum4_881_precision main_key=uniform_ternary ephemeral_H=32 P_count=5 dnum=4" << endl;
+    cout << "profile=dnum4_881_precision main_key=uniform_ternary ephemeral_H=32 P_max_count=5" << endl;
+    const auto fixed_dnum = runtime.context.parameters_literal()->dnum();
+    std::ostringstream keyswitch_shapes;
+    auto previous_p = runtime.context.parameters_literal()->p().size();
+    for (auto level = runtime.context.crt_context()->first_context_data(); level;
+         level = level->next_context_data()) {
+        const auto *rns = level->qp_rns_tool();
+        const auto q = rns->base_q()->size(), p = rns->base_p()->size();
+        if (fixed_dnum) {
+            const auto &relin_bank = runtime.relin_keys.at_level(q);
+            const auto &galois_bank = runtime.galois_keys.at_level(q);
+            const auto &params = *runtime.context.parameters_literal();
+            if (rns->decomp_count() != params.dnum_at(q) ||
+                (!params.adaptive_dnum() && p > previous_p) ||
+                relin_bank.active_q_count() != q || relin_bank.active_p_count() != p ||
+                galois_bank.active_q_count() != q || galois_bank.active_p_count() != p)
+                throw std::runtime_error("HYBRID Q/P/dnum/key-bank mismatch");
+        }
+        previous_p = p;
+        keyswitch_shapes << " q" << q << ":p" << p << ":d" << rns->decomp_count();
+    }
+    const auto keyswitch_level_shapes = keyswitch_shapes.str();
+    const auto keyswitch_mode = trident::resnet20_dnum4::keyswitch_mode(*runtime.context.parameters_literal());
+    cout << "keyswitch_mode=" << keyswitch_mode
+         << " configured_dnum=" << fixed_dnum << " level_shapes=" << keyswitch_level_shapes << endl;
     cout << "Poseidon Q primes: " << plan.logq_chain.size()
          << " (q0=1, application=" << plan.remaining_level
          << ", bootstrap=" << plan.boot_level << ")" << endl;
@@ -578,6 +602,9 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
         output << "image_id: " << image_id << '\n';
         output << "run_timestamp: " << run_timestamp << '\n';
         output << "optimized: " << plan.optimized << " workers=" << (plan.optimized ? resnet20_threads():1) << '\n';
+        output << "keyswitch_mode=" << keyswitch_mode
+               << " configured_dnum=" << fixed_dnum
+               << " level_shapes=" << keyswitch_level_shapes << '\n';
         output << "inference_only: " << (options.inference_only ? 1 : 0) << '\n';
         output << "log_file: " << image_result_path << '\n';
 

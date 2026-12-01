@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <cstdlib>
 #include <iostream>
 #include <numeric>
 #include <random>
@@ -33,6 +34,11 @@ int main(int argc, char** argv) try {
     plan.bound = bound;
     ParametersLiteral params(CKKS, logn, logn-1, resnet20_dnum4::application_scale_bits, 0, 0, 0, {}, {},logn==15?sec_level_type::tc128:sec_level_type::none);
     params.set_log_modulus(plan.modulus_bits(),resnet20_dnum4::p_bits());
+    trident::resnet20_dnum4::configure_keyswitch(params);
+    if (!std::getenv("RESNET20_FIXED_DNUM") && !std::getenv("RESNET20_HYBRID_MODE") && !params.adaptive_dnum())
+        throw std::runtime_error("default CPU HYBRID must use adaptive dnum");
+    std::cout << "keyswitch_mode=" << resnet20_dnum4::keyswitch_mode(params)
+              << " configured_dnum=" << params.dnum() << '\n';
     PoseidonFactory::get_instance()->set_device_type(DEVICE_SOFTWARE);
     auto context = PoseidonFactory::get_instance()->create_poseidon_context(params);
     auto evaluator = PoseidonFactory::get_instance()->create_ckks_evaluator(context);

@@ -25,6 +25,7 @@ try
     PoseidonFactory::get_instance()->set_device_type(DEVICE_SOFTWARE);
     ParametersLiteral params(CKKS, logn, logn - 1, trident::resnet20_dnum4::application_scale_bits, 0, 0, 0, {}, {},logn==15?sec_level_type::tc128:sec_level_type::none);
     params.set_log_modulus(trident::resnet20_dnum4::q_bits(),trident::resnet20_dnum4::p_bits());
+    trident::resnet20_dnum4::configure_keyswitch(params);
     auto context = PoseidonFactory::get_instance()->create_poseidon_context(params);
     auto evaluator = PoseidonFactory::get_instance()->create_ckks_evaluator(context);
     CKKSEncoder encoder(context);
