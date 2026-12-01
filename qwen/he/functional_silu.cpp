@@ -1,9 +1,11 @@
 #include "he/functional_silu.h"
 #include "he/encrypted_ops.h"
+#include "poseidon/util/json.h"
 
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <fstream>
 #include <numeric>
 #include <stdexcept>
 
@@ -19,7 +21,7 @@ FunctionalSiluConfig::FunctionalSiluConfig()
 unsigned FunctionalSiluConfig::total_modulus_bits() const
 {
     const auto bits = plan.modulus_bits();
-    return std::accumulate(bits.begin(), bits.end(), special_modulus_bits);
+    return std::accumulate(bits.begin(), bits.end(), special_modulus_bits * special_modulus_count());
 }
 
 void FunctionalSiluConfig::validate() const
@@ -31,7 +33,10 @@ void FunctionalSiluConfig::validate() const
     if (special_modulus_bits < plan.working_modulus_bits || special_modulus_bits > 60 ||
         total_modulus_bits() > modulus_budget_bits)
         throw std::invalid_argument("Qwen functional SiLU Q+P exceeds the 881-bit budget or has invalid P bits");
-    if (plan.max_level() < bootstrap_output_level)
+    if (compact_871 && (plan.harmonic_degree != 15 || plan.extra_output_levels != 0 ||
+                       plan.working_modulus_bits != 41 || special_modulus_bits != 48 || total_modulus_bits() != 871))
+        throw std::invalid_argument("compact871 requires degree15, work41, L4 and P=[48,48]");
+    if (!compact_871 && plan.max_level() < bootstrap_output_level)
         throw std::invalid_argument("Qwen functional SiLU must retain the existing L19 refresh boundary");
 }
 
@@ -47,6 +52,17 @@ std::shared_ptr<const FunctionalSiluConfig> load_functional_silu(
     // Degree15: one extra application level preserves the L19 refresh
     // boundary while staying within 878 bits. Both use scale40.
     config->plan.extra_output_levels = config->plan.harmonic_degree == 15 ? 1 : 0;
+    std::ifstream stream(file);
+    const auto json = nlohmann::json::parse(stream);
+    const auto variant = json.value("parameter_variant", std::string("baseline"));
+    if (variant == "compact871")
+    {
+        config->compact_871 = true;
+        config->plan.working_modulus_bits = 41;
+        config->plan.extra_output_levels = 0;
+    }
+    else if (variant != "baseline")
+        throw std::invalid_argument("unknown functional SiLU parameter variant");
     config->validate();
     return config;
 }
@@ -64,7 +80,9 @@ HeConfig functional_silu_he_config(const FunctionalSiluConfig &config,
     he.hamming_weight = 32;
     he.q0_level = 0;
     he.log_q = config.plan.modulus_bits();
-    he.log_p = {config.special_modulus_bits};
+    he.log_p.assign(config.special_modulus_count(), config.special_modulus_bits);
+    he.functional_harmonic_degree = config.plan.harmonic_degree;
+    he.functional_extra_output_levels = config.plan.extra_output_levels;
     // Qwen2.5's 4864 FFN coordinates fit one 8192-slot token block.
     // Explicit strides remain available for smaller-ring regression fixtures.
     he.token_stride = token_stride ? token_stride : std::min<std::size_t>(8192, he.slot_count());
@@ -103,7 +121,9 @@ EncryptedTensor encrypted_functional_silu(const EncryptedTensor &input,
     unsigned actual_bits = 0;
     for (const auto &q : parameters.q()) actual_bits += q.bit_count();
     for (const auto &p : parameters.p()) actual_bits += p.bit_count();
-    if (parameters.p().size() != 1 || parameters.p()[0].bit_count() != config.special_modulus_bits ||
+    if (parameters.p().size() != config.special_modulus_count() ||
+        std::any_of(parameters.p().begin(), parameters.p().end(), [&](const auto &p) {
+            return p.bit_count() != config.special_modulus_bits; }) ||
         actual_bits > config.modulus_budget_bits)
         throw std::invalid_argument("functional SiLU runtime Q+P violates the declared modulus budget");
     // Mask invalid tokens/features BEFORE the bootstrap: otherwise even an

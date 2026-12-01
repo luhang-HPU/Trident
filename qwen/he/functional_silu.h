@@ -15,6 +15,9 @@ struct FunctionalSiluConfig
     // coordinates are cleared both before and after the native kernel.
     std::vector<bool> active_features;
     unsigned special_modulus_bits = 48;
+    // Explicit research variant: degree15, L4 output, work41 and P=[48,48].
+    bool compact_871 = false;
+    unsigned special_modulus_count() const { return compact_871 ? 2 : 1; }
     // Budget includes key-switching P; this is not a sparse-secret security estimate.
     static constexpr unsigned modulus_budget_bits = 881;
     unsigned total_modulus_bits() const;

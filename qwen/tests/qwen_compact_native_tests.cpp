@@ -13,7 +13,7 @@ int main(int argc, char **argv) try
     using namespace qwen::he;
     if (argc != 4) throw std::invalid_argument("usage: test SILU IDENTITY RSQRT");
     CompactLayerProfiles profiles;
-    profiles.silu.profile = poseidon::SiluBootstrapProfile::load(argv[1]);
+    profiles.silu = *load_functional_silu(argv[1]);
     const auto identity = poseidon::SiluBootstrapProfile::load(argv[2]);
     const auto inverse = poseidon::SiluBootstrapProfile::load(argv[3]);
     profiles.input_inverse = profiles.post_inverse = inverse;
@@ -78,7 +78,8 @@ int main(int argc, char **argv) try
         std::cout << "PASS compact_layer=" << layer << " max_abs_error=" << error
                   << " product_error=" << product_error
                   << " native_functional_bootstraps=" << runtime.native_silu_bootstrap_count()
-                  << " mocks=false QP_bits=880 output_level=4 positive_and_negative_tail=true\n";
+                  << " mocks=false QP_bits=" << profiles.silu.total_modulus_bits()
+                  << " output_level=4 positive_and_negative_tail=true\n";
     }
     runtime.set_mock_rms_norm(true);
     try { compact_native_decoder(encrypted, config, weights, profiles, runtime); }

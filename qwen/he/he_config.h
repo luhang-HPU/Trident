@@ -29,6 +29,8 @@ struct HeConfig
     // requested decrypt/re-encrypt validation boundaries. Such a run uses
     // production-shaped parameters but is not a secure inference protocol.
     bool allow_insecure_mock_boundaries = false;
+    std::uint32_t functional_harmonic_degree = 31;
+    std::uint32_t functional_extra_output_levels = 0;
 
     std::size_t slot_count() const;
     std::size_t tokens_per_cipher() const;

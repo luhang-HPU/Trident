@@ -213,11 +213,14 @@ int main(int argc, char **argv)
         unsigned q_bits = 0, p_bits = 0;
         for (const auto &q : runtime.context.parameters_literal()->q()) q_bits += q.bit_count();
         for (const auto &p : runtime.context.parameters_literal()->p()) p_bits += p.bit_count();
-        if (q_bits != 832 || p_bits != 48 || runtime.mock_silu())
-            throw std::runtime_error("accuracy parameters differ from scale40/QP880/native SiLU");
+        const auto &cfg = profiles.layers.front().silu;
+        if (q_bits + p_bits != cfg.total_modulus_bits() || runtime.mock_silu())
+            throw std::runtime_error("accuracy parameters differ from declared native SiLU plan");
         report["Q_bits"] = q_bits;
         report["P_bits"] = p_bits;
         report["QP_bits"] = q_bits + p_bits;
+        report["parameter_variant"] = cfg.compact_871 ? "compact871" : "baseline";
+        report["full_level_dnum"] = (runtime.config().log_q.size() + runtime.config().log_p.size() - 1) / runtime.config().log_p.size();
         report["status"] = "running";
         save(output / "results.json", report);
         auto record = [&](Json entry) {

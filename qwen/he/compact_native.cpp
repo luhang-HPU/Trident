@@ -22,11 +22,15 @@ void require_single(const EncryptedTensor &input, const HeRuntime &runtime)
         throw std::invalid_argument("compact native graph requires one token, one feature chunk, padding and no mocks");
 }
 
-poseidon::SiluBootstrapPlan compact_plan()
+poseidon::SiluBootstrapPlan compact_plan(const HeRuntime &runtime)
 {
     poseidon::SiluBootstrapPlan plan;
-    plan.working_modulus_bits = 42;
+    plan.working_modulus_bits = runtime.config().log_q.front();
+    plan.harmonic_degree = runtime.config().functional_harmonic_degree;
+    plan.extra_output_levels = runtime.config().functional_extra_output_levels;
     plan.guard_first_slot = true;
+    if (plan.modulus_bits() != runtime.config().log_q)
+        throw std::invalid_argument("compact refresh plan differs from runtime modulus chain");
     return plan;
 }
 
@@ -47,9 +51,10 @@ CompactNetworkProfiles load_compact_profiles(const std::filesystem::path &direct
         model.at("num_attention_heads") != config.num_attention_heads ||
         model.at("num_key_value_heads") != config.num_key_value_heads)
         throw std::invalid_argument("compact calibration architecture mismatch");
+    const auto first_silu = load_functional_silu(directory / json.at("layers").at(0).at("silu").get<std::string>());
     auto load = [&](const nlohmann::json &entry, const char *name, const char *target) {
         auto profile = poseidon::SiluBootstrapProfile::load(directory / entry.at(name).get<std::string>());
-        if (profile.target != target || profile.cosine.size() != 31)
+        if (profile.target != target || profile.cosine.size() != first_silu->plan.harmonic_degree)
             throw std::invalid_argument("compact profile target or degree mismatch");
         return profile;
     };
@@ -67,7 +72,10 @@ CompactNetworkProfiles load_compact_profiles(const std::filesystem::path &direct
         layer.post_normalized = load(entry, "post_normalized", "identity");
         layer.product = load(entry, "product", "identity");
         layer.output = load(entry, "output", "identity");
-        layer.silu.profile = load(entry, "silu", "silu");
+        layer.silu = *load_functional_silu(directory / entry.at("silu").get<std::string>());
+        if (layer.silu.plan.modulus_bits() != first_silu->plan.modulus_bits() ||
+            layer.silu.compact_871 != first_silu->compact_871)
+            throw std::invalid_argument("all compact profiles must share one parameter variant");
         layer.positive_tail = entry.at("positive_tail").get<std::vector<std::size_t>>();
         layer.silu.active_features.assign(config.intermediate_size, true);
         std::set<std::size_t> seen;
@@ -90,7 +98,7 @@ EncryptedTensor compact_native_refresh(const EncryptedTensor &input,
     const poseidon::SiluBootstrapProfile &profile, HeRuntime &runtime)
 {
     require_single(input, runtime);
-    auto &prepared = runtime.prepared_silu_bootstrap(profile, compact_plan(), input.ciphertexts().front().scale());
+    auto &prepared = runtime.prepared_silu_bootstrap(profile, compact_plan(runtime), input.ciphertexts().front().scale());
     poseidon::Ciphertext output;
     prepared.evaluate(input.ciphertexts().front(), output, *runtime.evaluator,
                       runtime.relin_keys, runtime.galois_keys);
