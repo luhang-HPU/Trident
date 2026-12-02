@@ -12,6 +12,9 @@
 #include "plain_cnn.h"
 #include "progress_log.h"
 #include "parallel_utils.h"
+#ifdef RESNET50_NEUJEANS_BUILD
+#include "../resnet50_neujeans/backend.h"
+#endif
 
 #include "poseidon/plaintext.h"
 
@@ -506,12 +509,33 @@ TracedBlockState traced_bottleneck_block(const PlainTensor &plain_input,
                                          size_t &conv_index, size_t &bn_index, size_t ds_index,
                                          const ReluConfig &relu_config,
                                          const ExecutionOptions &options, long logn,
-                                         PoseidonRuntime &runtime, ostream &run_log) {
+                                         PoseidonRuntime &runtime, ostream &run_log
+#ifdef RESNET50_NEUJEANS_BUILD
+                                         , trident::neujeans50::Bottleneck *fused
+#endif
+                                         ) {
     const int planes = kStagePlanes[stage - 1];
     const int out_channels = kStageOutputChannels[stage - 1];
     const int stride = (stage > 1 && block == 0) ? 2 : 1;
     const string prefix = "layer" + to_string(stage) + ".block" + to_string(block);
     const MultiplexedMockOptions mock_options{options.mock_relu, options.mock_bootstrap};
+
+#ifdef RESNET50_NEUJEANS_BUILD
+    if (fused) {
+        if (stage != 4 || (block != 1 && block != 2) ||
+            conv_index != size_t(40 + 3 * block) || bn_index != conv_index)
+            throw logic_error("NeuJeans bottleneck model index mismatch");
+        auto reference = fused->plain_reference(plain_input);
+        auto output = profile_operation(prefix + ".conv_s2c_relu", [&]() {
+            return fused->evaluate(encrypted_input, run_log);
+        });
+        if (!g_skip_diagnostics)
+            log_logits_compare(prefix + ".relu3", reference.values, fused->decode(output), run_log);
+        conv_index += 3;
+        bn_index += 3;
+        return {std::move(reference), std::move(output)};
+    }
+#endif
 
     PlainTensor plain = plain_convolution(
         plain_input, planes, 1, 1, 1, weights.conv_weight[conv_index],
@@ -660,11 +684,20 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id,
     log_process_memory_snapshot("resnet50 run start", run_memory_start);
 
     resnet18_progress_log() << "[startup] build inference plan" << endl;
-    const PoseidonInferPlan plan =
+    PoseidonInferPlan plan =
         run_options.functional_relu
             ? functional_poseidon_plan(run_options.dnum, run_options.functional_degree,
                                        run_options.functional_bound)
             : default_poseidon_plan(run_options.dnum);
+#ifdef RESNET50_NEUJEANS_BUILD
+    const bool use_fused = trident::neujeans50::enabled();
+    if (use_fused && !plan.functional_relu)
+        throw invalid_argument("NeuJeans requires --fast and a frozen functional profile");
+    if (use_fused) {
+        plan.functional_plan.compact_moduli = !parse_bool_env("RESNET50_KEEP_868");
+        plan.logq_chain = plan.functional_plan.modulus_bits();
+    }
+#endif
     ReluConfig relu_config = default_relu_config(plan);
     load_functional_profile(relu_config, run_options.functional_profile_path);
     if (relu_config.functional_profile) {
@@ -687,10 +720,25 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id,
     });
     runtime.fast_enabled = !parse_bool_env("RESNET50_REFERENCE_KERNELS");
     (void)fast_state(runtime);
+#ifdef RESNET50_NEUJEANS_BUILD
+    std::array<std::unique_ptr<trident::neujeans50::Bottleneck>, 2> fused;
+    if (use_fused && (!relu_config.functional_profile || !runtime.fast_enabled))
+        throw invalid_argument("NeuJeans requires --fast and a frozen functional profile");
+#endif
     if (plan.functional_relu) {
         profile_operation("startup.prepare_functional_dft", [&]() {
             prepare_functional_runtime(runtime, plan, relu_config,
                                        resnet18_parallel_thread_count(32));
+#ifdef RESNET50_NEUJEANS_BUILD
+            if (use_fused)
+                for (unsigned block = 1; block <= 2; ++block)
+                    fused[block - 1] = trident::neujeans50::make_late_block(
+                        runtime, weights, *relu_config.functional_profile, block,
+                        resnet18_parallel_thread_count(32), plan.functional_plan);
+            run_log << "neujeans50_mode=" << (use_fused ? "late_bottlenecks" : "control")
+                    << " q_bits=" << accumulate(plan.logq_chain.begin(), plan.logq_chain.end(), 0U)
+                    << '\n';
+#endif
             return 0;
         });
         profile_operation("startup.prepare_evaluation_keys", [&]() {
@@ -701,6 +749,14 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id,
             }
             const auto dft_steps = runtime.functional_relu->rotations();
             steps.insert(dft_steps.begin(), dft_steps.end());
+#ifdef RESNET50_NEUJEANS_BUILD
+            for (const auto& block : fused) {
+                if (block) {
+                    const auto extra = block->rotations();
+                    steps.insert(extra.begin(), extra.end());
+                }
+            }
+#endif
             KeyGenerator keys(runtime.context, runtime.secret_key);
             keys.create_relin_keys(runtime.relin_keys);
             resnet20_parallel_galois_keys(runtime.context, runtime.secret_key,
@@ -822,7 +878,11 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id,
                 TracedBlockState state = profile_operation(block_label, [&]() {
                     return traced_bottleneck_block(plain, encrypted, weights, stage, block,
                                                    conv_index, bn_index, ds_index, relu_config,
-                                                   options, plan.logN, runtime, run_log);
+                                                   options, plan.logN, runtime, run_log
+#ifdef RESNET50_NEUJEANS_BUILD
+                                                   , stage == 4 && block >= 1 ? fused.at(block - 1).get() : nullptr
+#endif
+                                                   );
                 });
                 plain = std::move(state.plain);
                 encrypted = std::move(state.encrypted);
@@ -840,6 +900,10 @@ void ResNet50_imagenet_sparse(size_t start_image_id, size_t end_image_id,
         log_multiplexed_group_cipher_state("head entry after layer4.block2.relu3", encrypted,
                                            runtime);
         Ciphertext encrypted_avg = profile_operation("head.avgpool", [&]() {
+#ifdef RESNET50_NEUJEANS_BUILD
+            if (use_fused)
+                return fused.back()->pool(encrypted);
+#endif
             return multiplexed_global_average_pool_packed(encrypted, kResNet50Boundary, runtime);
         });
         log_packed_feature_compare("head.avgpool", plain_avg, encrypted_avg, runtime, run_log);

@@ -1,4 +1,5 @@
 #include "infer_config.h"
+#include <cstdlib>
 
 #include <stdexcept>
 #include <cmath>
@@ -117,7 +118,15 @@ fs::path relu_param_root() {
     return resnet50_root().parent_path() / "resnet18" / "relu_param";
 }
 
-fs::path result_dir() { return fs::path(__FILE__).parent_path() / "result"; }
+fs::path result_dir() {
+    if (const auto *path = std::getenv("RESNET50_RESULT_DIR"))
+        return fs::path(path);
+#ifdef RESNET50_NEUJEANS_BUILD
+    return fs::path(__FILE__).parent_path().parent_path() / "resnet50_neujeans/result";
+#else
+    return fs::path(__FILE__).parent_path() / "result";
+#endif
+}
 
 std::vector<std::uint32_t> logq_chain() {
     std::vector<std::uint32_t> chain;

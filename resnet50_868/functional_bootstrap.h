@@ -35,6 +35,7 @@ struct FunctionalBootstrapPlan {
     unsigned cts_bsgs_log_ratio = 2;
     // Extra application budget, e.g. ResNet18 pooling and scale alignment.
     unsigned extra_output_levels = 1;
+    bool compact_moduli = false;
     double bound = 1;
     double application_scale = 1099511627776.0; // 2^40; compute rescale primes are 34-bit
     double bootstrap_scale() const { return 1099511627776.0; } // 2^40

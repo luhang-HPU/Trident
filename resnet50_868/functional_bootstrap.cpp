@@ -82,7 +82,7 @@ unsigned FunctionalBootstrapPlan::nonlinear_depth() const {
 }
 void FunctionalBootstrapPlan::validate() const {
     require(transform_depth == 2 && extra_output_levels == 1,
-            "ResNet50-868 requires depth2 and no extra levels");
+            "ResNet50 requires two transform levels and five output levels");
     require(extra_output_levels <= 16, "unsupported extra application level budget");
     require(cts_bsgs_log_ratio <= 4, "CtS BSGS log ratio must be 0..4");
     require(harmonic_degree == 31, "ResNet50-868 requires D31");
@@ -93,7 +93,14 @@ void FunctionalBootstrapPlan::validate() const {
 }
 std::vector<std::uint32_t> FunctionalBootstrapPlan::modulus_bits() const {
     validate();
-    return resnet50_868::q_bits();
+    auto bits = resnet50_868::q_bits();
+    if (compact_moduli) {
+        // CtS uses the actual Q primes for its plaintext scales. Keep the
+        // application and polynomial primes unchanged and narrow only CtS.
+        bits[bits.size() - 2] = 40;
+        bits.back() = 40;
+    }
+    return bits;
 }
 
 PreparedFunctionalBootstrap::PreparedFunctionalBootstrap(const PoseidonContext &context,
