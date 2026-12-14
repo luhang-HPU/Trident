@@ -43,7 +43,7 @@ PoseidonRuntime make_poseidon_runtime(const PoseidonInferPlan &plan)
         static_cast<std::uint32_t>(plan.log_scale), plan.secret_hamming_weight,
         static_cast<std::uint32_t>(plan.q0_level), 0, {}, {},sec_level_type::tc128};
     if(!plan.functional_relu || plan.logN!=15 || plan.log_scale!=trident::resnet20_dnum4::application_scale_bits || plan.secret_hamming_weight!=0)
-        throw std::invalid_argument("dnum4-881-precision runtime requires its fixed functional profile");
+        throw std::invalid_argument("ResNet20 runtime requires its fixed functional profile");
     const auto p_bits=trident::resnet20_dnum4::p_bits();
     ckks_param_literal.set_log_modulus(plan.logq_chain,p_bits);
     trident::resnet20_dnum4::configure_keyswitch(ckks_param_literal);

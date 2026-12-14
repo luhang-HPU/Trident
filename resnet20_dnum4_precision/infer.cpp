@@ -486,13 +486,13 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
         plan.convolution_levels = 1;
         plan.remaining_level = plan.functional_plan.output_level();
         plan.relu_levels = 0;
-        plan.boot_level = plan.functional_plan.transform_depth + plan.functional_plan.nonlinear_depth();
+        plan.boot_level = plan.functional_plan.cts_depth + plan.functional_plan.nonlinear_depth();
         plan.logq_chain = plan.functional_plan.modulus_bits();
     }
     resnet20_execution::set_inference_only(options.inference_only);
     resnet20_execution::set_optimized(plan.optimized);
     const string run_timestamp = make_run_timestamp() + (options.functional_relu
-        ? "_dnum4_881_precision_functional_d" + to_string(options.functional_degree) + "_carrier" + to_string(options.carrier_degree) : "_legacy");
+        ? string("_") + trident::resnet20_dnum4::profile + "_functional_d" + to_string(options.functional_degree) + "_carrier" + to_string(options.carrier_degree) : "_legacy");
     ReluConfig relu_config = default_relu_config(plan);
 
     cout << "Setting Poseidon Parameters" << endl;
@@ -523,7 +523,7 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
     }
     cout << "Poseidon slot count: " << runtime.slot_count << endl;
     cout << "Poseidon scale: " << runtime.scale << endl;
-    cout << "profile=dnum4_881_precision main_key=uniform_ternary ephemeral_H=32 P_max_count=5" << endl;
+    cout << "profile=" << trident::resnet20_dnum4::profile << " main_key=uniform_ternary ephemeral_H=32 P_max_count=5" << endl;
     const auto fixed_dnum = runtime.context.parameters_literal()->dnum();
     std::ostringstream keyswitch_shapes;
     auto previous_p = runtime.context.parameters_literal()->p().size();
@@ -610,7 +610,8 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
 
         vector<double> image_slots =
             read_image_slots(image_id, plan.log_slots, plan.init_p, plan.boundary);
-        const int image_label = read_image_label(image_id);
+        const string label_field = options.compare_top1 ? string{} :
+            ", image label: " + to_string(read_image_label(image_id));
         InferenceState state;
         ctx.functional_calls = 0;
         if (!options.inference_only)
@@ -630,6 +631,7 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
                    << " phase=" << functional->approximation().phase
                    << " bound=" << plan.functional_plan.bound
                    << " dft_depth=" << plan.functional_plan.transform_depth
+                   << " cts_depth=" << plan.functional_plan.cts_depth
                    << " cts_bsgs_log_ratio=" << functional->plan().cts_bsgs_log_ratio
                    << " bootstrap_threads=" << (plan.optimized ? resnet20_bootstrap_threads() : 1)
                    << " nonlinear_depth=" << plan.functional_plan.nonlinear_depth()
@@ -740,7 +742,7 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
                    << " max_logit_error=" << max_logit_error
                    << " rmse=" << sqrt(squared_logit_error / logits.size())
                    << " reference_margin=" << margin << '\n';
-            if (functional && (!std::isfinite(max_logit_error) || max_logit_error > 1e-2))
+            if (functional && (!std::isfinite(max_logit_error) || (!options.compare_top1 && max_logit_error > 1e-2)))
                 throw runtime_error("functional network exceeds the 1e-2 logit error target");
             if (functional && margin > 2 * max_logit_error && predicted_label != plain_predicted_label)
                 throw runtime_error("prediction mismatch outside logit uncertainty margin");
@@ -751,6 +753,9 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
             }
             output << endl;
             output << "predicted label: " << predicted_label << endl;
+            if (options.compare_top1)
+                output << "top1_match: " << (predicted_label == plain_predicted_label)
+                       << '\n' << std::setprecision(17);
             log_plain_logits(plain_logits, output);
             output << "plain predicted label: " << plain_predicted_label << '\n';
         }
@@ -762,20 +767,20 @@ void ResNet_cifar10_sparse(size_t start_image_id, size_t end_image_id,
                << encrypted_inference_time_ms << " ms\n";
         output << "image time : " << image_time_diff.count() << " ms" << endl;
 
-        if(!warmup) out_share << "image_id: " << image_id << ", image label: " << image_label
+        if(!warmup) out_share << "image_id: " << image_id << label_field
                   << ", predicted label: " << predicted_label
                   << ", plain predicted label: " << plain_predicted_label
                   << ", encrypted inference time : "
                   << encrypted_inference_time_ms << " ms"
                   << ", image time : " << image_time_diff.count() << " ms" << endl;
-        cout << (warmup?"warmup_image_id: ":"image_id: ") << image_id << ", image label: " << image_label
+        cout << (warmup?"warmup_image_id: ":"image_id: ") << image_id << label_field
              << ", predicted label: " << predicted_label
              << ", plain predicted label: " << plain_predicted_label
              << ", encrypted inference time : "
              << encrypted_inference_time_ms << " ms"
              << ", image time : " << image_time_diff.count() << " ms" << endl;
         out_status << (warmup?"warmup_done: ":"image_done: ") << image_id
-                   << ", image label: " << image_label
+                   << label_field
                    << ", predicted label: " << predicted_label
                    << ", plain predicted label: " << plain_predicted_label
                    << ", encrypted_inference_time_ms="

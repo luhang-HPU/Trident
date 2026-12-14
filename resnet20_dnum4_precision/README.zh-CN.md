@@ -1,4 +1,17 @@
-# ResNet20 dnum=4 精度修复版（881-bit）
+# ResNet20 单密文推理与卷积融合
+
+默认构建使用 Q19。要运行最新的频域融合版，配置时打开 `-DRESNET20_Q20_32BIT=ON`，运行时给 `resnet20_fused_s2c_32bit` 加上 `--spectral`。下表的层数按单条串行路径计算。
+
+| 版本 | 第 0 张图的运行示例 | 卷积与 S2C | 升模后 C2S |
+|---|---|---|---|
+| Q19 默认版 | `resnet20 0 0 --fast` | 卷积 1 层，S2C 2 层 | 2 层 |
+| Q20 明密文预测对照 | `resnet20_q20_32bit 0 0 --fast --compare-top1` | 卷积 1 层，S2C 2 层 | 3 层 |
+| Q20 九分支融合 | `resnet20_fused_s2c_32bit 0 0` | 融合 3 层 | 3 层 |
+| Q20 频域融合 | `resnet20_fused_s2c_32bit 0 0 --spectral` | 融合 3 层，按卷积类型保留 1、3 或 4 个 L1 分支 | 3 层 |
+
+两个融合模式共用 `../resnet_neujeans_q19/engine.cpp` 和 `engine.h`，均直接对比明文与密文的 Top-1。下文的 30 张图片对照命令仅针对 Q20 普通版。
+
+## 默认 Q19 精度修复版（881-bit）
 
 当前默认按 Q 层自适应选择 dnum/P，并保留固定 `dnum=4` 对照；carrier 为23次，ReLU激活仍为原冻结D31。N=32768、初始QP预算881 bit保持不变。以下历史耗时不代表新自适应模式的结果。
 
@@ -67,3 +80,92 @@ python3 Trident/resnet20_dnum4_precision/validate_results.py \
 将运行命令中的`--carrier-degree 23`改为`--carrier-degree 31`即可使用原carrier路线；D31激活、QP、level与其余参数相同。此处23/31指carrier次数，和激活D31是两个参数。原C31系数文件完整校验后再截断，无新增运行时系数文件。
 
 代码整理说明：移除了未被源码或构建依赖引用的`cnn.h`副本。历史validation/optimization manifest保留测量时的清单；原文件及旧方案草稿归档在Poseidon的`test-results/cleanup-resnet20-stage-20261112/`，附SHA256清单。整理后构建和4项回归测试通过，推理实现及已验证的二进制未改变。
+
+## 可选 Q20 32-bit 版本与明密文预测对照
+
+使用单独的构建目录并打开 `RESNET20_Q20_32BIT`。默认构建仍为上面的 Q19。新配置使用 N=32768、16384 个槽、Q 位宽 `[32,25,24,24] + [32]×16`、P 池 `[40]×5`，标称合计 817 bit。应用和自举 scale 均为 2³²。这里的 32 bit 描述 Q 素数位宽，底层 CPU 存储类型不变。自适应 HYBRID 顶层为 Q20、P5、dnum=4。S2C 从 L2 到 L0，升模到 L19 后 C2S 用三层回到 L16，C23、三次平方、D31 共消耗 13 层，返回 L3。原有 `--dft-depth` 在这个版本控制 S2C，保持默认 2。
+
+从 Poseidon 根目录运行以下命令。每次使用一个新结果目录，避免混入往次同一图片的日志。
+
+```bash
+src=Trident/resnet20_dnum4_precision
+build=Trident/build-resnet20-q20-32bit
+mkdir -p "$PWD/test-results"
+out=$(mktemp -d "$PWD/test-results/resnet20-top1-XXXXXXXX")
+cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release -DRESNET20_Q20_32BIT=ON \
+  -DPOSEIDON_BINARY_DIR="$PWD/build-cpu-hoist"
+cmake --build "$build" --target resnet20 -j8
+env -u RESNET20_FIXED_DNUM RESNET20_HYBRID_MODE=adaptive OMP_NUM_THREADS=1 \
+  RESNET20_THREADS=8 RESNET20_BOOTSTRAP_THREADS=8 RESNET20_KEYGEN_THREADS=8 \
+  RESNET20_RESULT_DIR="$out/logs" "$build/resnet20_q20_32bit" 0 29 \
+  --fast --compare-top1 --warmup 0 --carrier-degree 23
+python3 "$src/plain_reference.py" --count 30 "$out/torch-fp64.json"
+python3 "$src/compare_top1.py" "$out/logs" --output "$out" --count 30 \
+  --reference "$out/torch-fp64.json"
+```
+
+`--compare-top1` 在同一程序内对同一输入执行明文与密文两条独立前向路径。明文使用冻结的 D31 三角拟合，密文用 C23 和三次平方实现相位变换后求值 D31。两端各从 10 个分数中取最大值下标，并列取第一个。该模式不读标签文件，不因分数误差超过 0.01 提前停止。原有严格验证模式的误差检查保持不变。验证模式的计时含明文和诊断操作，不能当作纯密文推理耗时。
+
+`compare_top1.py` 从逐图日志重新计算两端 argmax，检查 19 次自举的层级、实际模数及逐层密钥切换计划，写出 `predictions.csv` 和 `summary.json`。可选的 `--reference` 额外核验 C++ 明文与独立 Torch FP64 的 10 个分数。判定明密文一致仅使用两侧的预测下标。省略该参数时不需要生成 Torch 参考。
+
+## 三层融合卷积与 S2C 实验
+
+Q20 32-bit 构建还提供独立程序 `resnet20_fused_s2c_32bit`。它沿用 ResNet18 NeuJeans 的分轴变换、通道矩阵融合、分支复用和 L0 残差相加。为让 CIFAR-10 的 32×32×16 特征放进 16384 个槽，改用紧凑的空间切片。所有 19 个卷积都走融合路径，保持每处一条输出密文。三个阶段的有效槽数依次是 16384、8192 和 4096。
+
+| 路径 | L3 → L2，q₃ 为 24 bit | L2 → L1，q₂ 为 24 bit | L1 → L0，q₁ 为 25 bit |
+|---|---|---|---|
+| 原 Q20 | 卷积与 BN 增益 | S2C 第一段 | S2C 第二段及相位增益 |
+| 融合 Q20 | 纵向 S2C 与行采样 | 横向 S2C 与列采样 | 卷积跨通道权重、BN 增益、通道 S2C 及相位增益 |
+
+前两层按输出位置采样 `stride*y+dy`、`stride*x+dx`，坐标越界时跳过该项，避免环绕。纵向三个偏移各保留一个临时结果，再分别沿横向生成三个偏移，共九个 L1 分支。第三层将各卷积核位置的通道权重与通道变换预先相乘，九路密文明文乘的结果累加后统一 rescale。最终在 L0 加入按相同系数布局编码的 BN 偏置。计入主路的任意一条串行路径只消耗三层，实际 rescale 调用数多于三次。
+
+每个残差块第一层卷积及捷径共用前两层结果。捷径使用中心采样分支，步长 2 时保留偶行偶列并在通道两侧补零。其 L0 结果与第二层卷积的 L0 结果相加。随后从系数密文直接进入 q₀ 封装和升模，不再执行原 S2C。升模后仍为三层 C2S、C23、三次平方、D31。平均池化和分类器返回 L1 的 10 个分数。
+
+从 Poseidon 根目录构建和运行第 0 张图：
+
+```bash
+src=Trident/resnet20_dnum4_precision
+build=Trident/build-resnet20-fused-32bit
+cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release -DRESNET20_Q20_32BIT=ON \
+  -DPOSEIDON_BINARY_DIR="$PWD/build-cpu-hoist" -DBUILD_TESTING=ON
+cmake --build "$build" --target resnet20_fused_s2c_32bit resnet20_test_fused_s2c -j4
+ctest --test-dir "$build" -R compact_fused_s2c --output-on-failure
+env -u RESNET20_FIXED_DNUM RESNET20_HYBRID_MODE=adaptive OMP_NUM_THREADS=1 \
+  RESNET20_THREADS=8 RESNET20_BOOTSTRAP_THREADS=8 RESNET20_KEYGEN_THREADS=8 \
+  "$build/resnet20_fused_s2c_32bit" 0 0 --diagnostics
+```
+
+两个位置参数是起止图片编号，含首尾。始终对比独立明文 D31 和最终解密的 Top-1 类别，不读取真实标签。可选的 `--diagnostics` 额外解密每个激活输出并记录有效槽相对明文的最大偏差，诊断结果不进入下一层。关闭后仅在最终分类器输出处解密。日志的 `linear_s` 含卷积权重融合和矩阵编码、捷径与分类头，`refresh_s` 含封装至自举输出；不含公用矩阵准备、建钥、明文对照及解密。
+
+## 用 `--spectral` 合并卷积分支
+
+在上述三层融合程序上增加 `--spectral` 开关。省略时继续使用九分支对照。两条路径都从 L3 到 L0，应用和自举 scale 为 2³²。主路和捷径在 L0 相加，每个激活位置保留一条密文，整网执行 19 次自举。
+
+| 位置 | 数量 | 每通道输出切片（高×宽） | 单次 L1 临时分支 | 实现 |
+|---|---:|---:|---:|---|
+| 32×32 普通卷积，含 stem | 7 | 32×32 | 3 | 横向三个偏移分别采样。纵向三个核权重在频域合并。 |
+| 32→16 下采样 | 1 | 16×32 | 4 | 按行列奇偶分成四组，同时改变布局。 |
+| 16×16 普通卷积 | 5 | 16×32 | 1 | 给列补零，完整 3×3 核在频域计算。 |
+| 16→8 下采样 | 1 | 16×16 | 4 | 按行列奇偶分组，输出补零方形切片。 |
+| 8×8 普通卷积 | 5 | 16×16 | 1 | 复用 ResNet18 的双向补零和频域卷积。 |
+
+各阶段每张密文的输出切片总容量为 16×32×32、32×16×32、64×16×16，均为 16384 个槽。卷积空间偏移先由采样或频域核处理，再把通道权重、剩余的 S2C 蝶形和相位增益合为 L1 的明文矩阵。所有组先相加、再统一降到 L0。捷径取中心分支或偶行偶列分支，不增加自举。
+
+**实数边界处理。** 设切片长度为 M，切片变换采用多项式关系 Yᴹ = i。纵向平移跨越切片首尾的项会多乘 i 或 −i。对实数特征和实数卷积核，这些项只贡献到虚部。原有 C2S 在非线性计算前通过共轭相加提取实部，所以无需另做纵向补零。横向越界可能直接落在相邻行的实部，仍需显式边界采样或列补零。每层前两段变换只读取有效像素，防止上一层非零的填充槽进入卷积。该方法依赖实值输入和 C2S 的实部投影，不适用于需要保留复数输出的一般卷积。
+
+从 Poseidon 根目录执行：
+
+```bash
+b=Trident/build-resnet20-spectral-32bit
+cmake -S Trident/resnet20_dnum4_precision -B "$b" -DCMAKE_BUILD_TYPE=Release \
+  -DRESNET20_Q20_32BIT=ON -DPOSEIDON_BINARY_DIR="$PWD/build-cpu-hoist" -DBUILD_TESTING=ON
+cmake --build "$b" --target resnet20_fused_s2c_32bit resnet20_test_fused_s2c -j4
+ctest --test-dir "$b" -R compact_fused_s2c --output-on-failure
+export OMP_NUM_THREADS=1 RESNET20_THREADS=8 RESNET20_BOOTSTRAP_THREADS=8 RESNET20_KEYGEN_THREADS=8
+unset RESNET20_FIXED_DNUM
+export RESNET20_HYBRID_MODE=adaptive
+"$b/resnet20_fused_s2c_32bit" 0 0 --diagnostics > baseline.log
+"$b/resnet20_fused_s2c_32bit" 0 0 --diagnostics --spectral > spectral.log
+```
+
+`l1_branches` 是主卷积最终通道变换读入的临时密文数量。逐层日志中的 `linear_s` 包括该卷积相关的前两层变换、按需核融合与编码、通道变换以及相应的捷径或残差加法。全网 `linear_s` 还包含分类头。以单图为单位汇总时，`linear_s + refresh_s` 排除一次性准备、输入加密、明文对照与诊断解密。

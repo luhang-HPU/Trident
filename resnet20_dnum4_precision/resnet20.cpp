@@ -12,7 +12,7 @@ namespace
 [[noreturn]] void usage_and_exit(const char *argv0)
 {
     std::cerr << "Usage: " << argv0
-              << " START_IMAGE_ID END_IMAGE_ID [--inference-only] [--warmup 0|1|2] [--functional-relu]"
+              << " START_IMAGE_ID END_IMAGE_ID [--inference-only|--compare-top1] [--warmup 0|1|2] [--functional-relu]"
                  " [--functional-degree 15|31] [--carrier-degree 23|31] [--log-n 15|16] [--dft-depth 2|3]"
                  " [--functional-bound B] [--fast] [--reference-kernels]" << std::endl;
     std::exit(1);
@@ -60,6 +60,7 @@ int main(int argc, char **argv)
         {
             const std::string option(argv[i]);
             if (option == "--inference-only") options.inference_only = true;
+            else if (option == "--compare-top1") options.compare_top1 = true;
             else if (option == "--warmup") {
                 if(++i==argc)usage_and_exit(argv[0]);
                 options.warmup_count=parse_image_id(argv[i],"warmup");
@@ -109,6 +110,8 @@ int main(int argc, char **argv)
         if (!std::isfinite(options.functional_bound) || options.functional_bound <= 0)
             throw std::invalid_argument("functional bound must be finite and positive");
 
+        if (options.compare_top1 && options.inference_only)
+            throw std::invalid_argument("--compare-top1 requires the plaintext branch");
         ResNet_cifar10_sparse(start_image_id, end_image_id, options);
         return 0;
     }

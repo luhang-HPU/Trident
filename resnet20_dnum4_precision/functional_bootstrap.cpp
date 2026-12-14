@@ -68,10 +68,10 @@ unsigned FunctionalBootstrapPlan::nonlinear_depth() const {
     return polynomial_depth(carrier_degree) + doublings + polynomial_depth(harmonic_degree);
 }
 void FunctionalBootstrapPlan::validate() const {
-    require(transform_depth==2 && extra_output_levels==0,"dnum4-881-precision requires depth2 and no extra levels");
+    require(transform_depth==2 && extra_output_levels==0,"ResNet20 functional profile requires StC depth 2 and no extra levels");
     require(extra_output_levels <= 16, "unsupported extra application level budget");
     require(cts_bsgs_log_ratio <= 4, "CtS BSGS log ratio must be 0..4");
-    require(harmonic_degree==31,"dnum4-881-precision requires D31");
+    require(harmonic_degree==31,"ResNet20 functional profile requires D31");
     require((carrier_degree == 23 || carrier_degree == 31) && doublings == 3 && carrier_bound == 12,
         "carrier requires degree23/31, K12 and three squarings");
     require(std::isfinite(bound) && bound > 0 && application_scale == std::exp2(resnet20_dnum4::application_scale_bits),
@@ -96,7 +96,7 @@ PreparedFunctionalBootstrap::PreparedFunctionalBootstrap(const PoseidonContext& 
     // CtS has its 1/2 extraction factor; conjugate-add below recovers the real
     // coefficient half without mixing in the independent imaginary-half offsets.
     HomomorphicDFTMatrixLiteral cts_literal(encode, params.log_n(), params.log_slots(),
-        plan_.max_level(), std::vector<uint32_t>(plan_.transform_depth, 1), true,
+        plan_.max_level(), std::vector<uint32_t>(plan_.cts_depth, 1), true,
         1.0 / plan_.carrier_bound, false, plan_.cts_bsgs_log_ratio);
     auto cts = std::make_shared<LinearMatrixGroup>();
     auto matrices=cts_literal.gen_matrices();cts->data().resize(matrices.size());cts->set_step(1);
@@ -152,7 +152,7 @@ void PreparedFunctionalBootstrap::prepare_target() {
     require(params.q().size() == plan_.max_level() + 1 &&
         approximation_.cosine.size() == plan_.harmonic_degree &&
         approximation_.sine.size() == plan_.harmonic_degree, "plan/context/fit mismatch");
-    require(params.hamming_weight()==0,"dnum4-881-precision requires an explicitly sampled uniform main key");
+    require(params.hamming_weight()==0,"ResNet20 functional profile requires an explicitly sampled uniform main key");
     const auto expected_bits = plan_.modulus_bits();
     for (std::size_t i = 0; i < expected_bits.size(); ++i)
         require(params.q()[i].bit_count() == expected_bits[i], "plan/context Q bit-width mismatch");
@@ -220,7 +220,7 @@ void PreparedFunctionalBootstrap::evaluate_with_encoder(const Ciphertext& input,
     const auto input_context = context_.crt_context()->get_context_data(input.parms_id());
     require(bool(input_context), "input belongs to a different context");
     auto observe = [&](const char* stage, const Ciphertext& ct) { if (observer) observer(stage, ct); };
-    require(bool(encapsulation_),"dnum4-881-precision requires sparse encapsulation");
+    require(bool(encapsulation_),"ResNet20 functional profile requires sparse encapsulation");
     Ciphertext value = input;
     evaluator.drop_modulus(value, value, plan_.transform_depth);
     check_level(value, plan_.transform_depth, plan_.application_scale, "input");
@@ -228,8 +228,17 @@ void PreparedFunctionalBootstrap::evaluate_with_encoder(const Ciphertext& input,
     else evaluator.dft(value, stc_, value, rotations);
     check_level(value, 0, plan_.application_scale, "StC");
     observe("stc", value);
-    value=encapsulation_->to_ephemeral(value);observe("encapsulate",value);
-    const double q0 = static_cast<double>(context_.parameters_literal()->q().front().value());
+    evaluate_from_coefficients(value, output, evaluator, encoder, relin, rotations, observer);
+}
+
+void PreparedFunctionalBootstrap::evaluate_from_coefficients(const Ciphertext& input,
+    Ciphertext& output, EvaluatorCkksBase& evaluator, CKKSEncoder& encoder,
+    const RelinKeys& relin, const GaloisKeys& rotations, const FunctionalObserver& observer) const {
+    require(bool(encapsulation_), "sparse encapsulation is required");
+    check_level(input, 0, plan_.application_scale, "coefficient input");
+    auto observe = [&](const char* stage, const Ciphertext& ct) { if (observer) observer(stage, ct); };
+    Ciphertext value = encapsulation_->to_ephemeral(input);
+    observe("encapsulate",value);
     Bootstrapper raiser(context_, evaluator, encoder, context_.parameters_literal()->log_slots(),
         plan_.carrier_bound, plan_.application_scale, plan_.application_scale);
     Ciphertext raised;
@@ -242,7 +251,7 @@ void PreparedFunctionalBootstrap::evaluate_with_encoder(const Ciphertext& input,
     Ciphertext conjugated;
     evaluator.conjugate(value, rotations, conjugated);
     evaluator.add(value, conjugated, value);
-    const auto cts_level = plan_.max_level() - plan_.transform_depth;
+    const auto cts_level = plan_.max_level() - plan_.cts_depth;
     const double bootstrap_scale=plan_.bootstrap_scale();
     check_level(value, cts_level, bootstrap_scale, "CtS");
     observe("cts", value);

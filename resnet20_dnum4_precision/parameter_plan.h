@@ -48,17 +48,25 @@ inline const char *keyswitch_mode(const poseidon::ParametersLiteral &params) {
 }
 
 inline constexpr unsigned modulus_budget_bits = 881;
+#ifdef RESNET20_Q20_32BIT
+inline constexpr unsigned application_scale_bits = 32;
+inline constexpr unsigned cts_depth = 3;
+inline constexpr const char *profile = "dnum4_q20_32bit";
+#else
 inline constexpr unsigned application_scale_bits = 38;
-inline constexpr unsigned bootstrap_scale_bits = 38;
+inline constexpr unsigned cts_depth = 2;
+inline constexpr const char *profile = "dnum4_881_precision";
+#endif
+inline constexpr unsigned bootstrap_scale_bits = application_scale_bits;
 inline constexpr unsigned output_level = 3;
 inline constexpr unsigned transform_depth = 2;
 inline constexpr unsigned main_hamming_weight =
     0; // Explicit uniform sampler, not the legacy H=0 sampler.
 inline constexpr unsigned ephemeral_hamming_weight = 32;
 inline std::vector<std::uint32_t> q_bits() {
-  std::vector<std::uint32_t> bits{38, 25, 24, 24};
-  bits.insert(bits.end(), 13, 38);
-  bits.insert(bits.end(), 2, 38);
+  std::vector<std::uint32_t> bits{application_scale_bits, 25, 24, 24};
+  bits.insert(bits.end(), 13, bootstrap_scale_bits);
+  bits.insert(bits.end(), cts_depth, bootstrap_scale_bits);
   return bits;
 }
 inline std::vector<std::uint32_t> p_bits() {

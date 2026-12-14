@@ -27,7 +27,8 @@ struct FrozenRelu {
 };
 
 struct FunctionalBootstrapPlan {
-    unsigned transform_depth = 2;
+    unsigned transform_depth = resnet20_dnum4::transform_depth; // StC
+    static constexpr unsigned cts_depth = resnet20_dnum4::cts_depth;
     unsigned harmonic_degree = 31;
     unsigned carrier_degree = 23;
     unsigned doublings = 3;
@@ -37,10 +38,10 @@ struct FunctionalBootstrapPlan {
     unsigned extra_output_levels = 0;
     double bound = 1;
     double application_scale = static_cast<double>(std::uint64_t{1} << resnet20_dnum4::application_scale_bits);
-    double bootstrap_scale() const { return static_cast<double>(std::uint64_t{1} << resnet20_dnum4::bootstrap_scale_bits); } // 2^38
+    double bootstrap_scale() const { return static_cast<double>(std::uint64_t{1} << resnet20_dnum4::bootstrap_scale_bits); }
     unsigned output_level() const { return resnet20_dnum4::output_level; }
     unsigned nonlinear_depth() const;
-    unsigned max_level() const { return output_level() + transform_depth + nonlinear_depth(); }
+    unsigned max_level() const { return output_level() + cts_depth + nonlinear_depth(); }
     std::vector<std::uint32_t> modulus_bits() const;
     void validate() const;
 };
@@ -59,6 +60,11 @@ public:
     void evaluate(const poseidon::Ciphertext& input, poseidon::Ciphertext& output,
         poseidon::EvaluatorCkksBase& evaluator, const poseidon::RelinKeys& relin,
         const poseidon::GaloisKeys& rotations,
+        const FunctionalObserver& observer = {}) const;
+    // Fused Conv+StC has already applied q0/scale * phase/bound.
+    void evaluate_from_coefficients(const poseidon::Ciphertext& input, poseidon::Ciphertext& output,
+        poseidon::EvaluatorCkksBase& evaluator, poseidon::CKKSEncoder& encoder,
+        const poseidon::RelinKeys& relin, const poseidon::GaloisKeys& rotations,
         const FunctionalObserver& observer = {}) const;
     // The prepared matrices are immutable; parallel callers supply their own
     // evaluator and encoder because polynomial evaluation changes min_scale.

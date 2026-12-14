@@ -5,6 +5,7 @@
 struct ResNet20RunOptions
 {
     bool inference_only = false;
+    bool compare_top1 = false;
     bool functional_relu = true;
     unsigned warmup_count = 1;
     bool optimized = true;

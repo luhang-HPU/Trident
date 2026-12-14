@@ -15,6 +15,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     INTERFACE_LINK_LIBRARIES "gmp;Threads::Threads")
 endif()
 
+option(RESNET20_Q20_32BIT "Use 32-bit q0, 16 bootstrap primes and three CtS levels" OFF)
+
 add_executable(
   resnet20
   resnet20.cpp
@@ -34,6 +36,10 @@ target_link_libraries(resnet20 PRIVATE poseidon_shared)
 
 add_library(trident_resnet20_precision STATIC functional_bootstrap.cpp parallel_dft.cpp sparse_encapsulation.cpp)
 target_link_libraries(trident_resnet20_precision PUBLIC poseidon_shared)
+if(RESNET20_Q20_32BIT)
+  target_compile_definitions(trident_resnet20_precision PUBLIC RESNET20_Q20_32BIT=1)
+  set_target_properties(resnet20 PROPERTIES OUTPUT_NAME resnet20_q20_32bit)
+endif()
 target_include_directories(trident_resnet20_precision PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(resnet20_test_functional test_functional_bootstrap.cpp tensor_cipher.cpp)
 target_link_libraries(resnet20_test_functional PRIVATE trident_resnet20_precision)
@@ -58,5 +64,20 @@ if(BUILD_TESTING)
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME dnum4_keyswitch_contract COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_keyswitch_contract.py)
+  endif()
+endif()
+
+if(RESNET20_Q20_32BIT)
+  add_library(resnet20_compact_engine STATIC ../resnet_neujeans_q19/engine.cpp)
+  target_link_libraries(resnet20_compact_engine PUBLIC trident_resnet20_precision)
+  add_executable(resnet20_fused_s2c_32bit
+    fused_s2c.cpp
+    infer_config.cpp infer_runtime.cpp parameter_loader.cpp plain_cnn.cpp relu_approx.cpp)
+  target_link_libraries(resnet20_fused_s2c_32bit PRIVATE resnet20_compact_engine)
+  if(BUILD_TESTING)
+    add_executable(resnet20_test_fused_s2c test_fused_s2c.cpp)
+    target_link_libraries(resnet20_test_fused_s2c PRIVATE resnet20_compact_engine)
+    add_test(NAME compact_fused_s2c COMMAND resnet20_test_fused_s2c)
+    set_tests_properties(compact_fused_s2c PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
   endif()
 endif()

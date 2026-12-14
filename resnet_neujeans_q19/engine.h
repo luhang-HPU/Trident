@@ -13,8 +13,10 @@ using Complex = std::complex<double>;
 using Diagonals = std::map<int, std::vector<Complex>>;
 
 struct Layout {
-  unsigned log_n, h, log_width, width, slice, slots, capacity;
-  Layout(unsigned log_n, unsigned h);
+  unsigned log_n, h, log_width, width, log_height, height, slice, slots,
+      capacity;
+  enum class Border { padded, compact, pad_columns };
+  Layout(unsigned log_n, unsigned h, Border border = Border::padded);
   unsigned slot(unsigned ch, unsigned y, unsigned x) const;
   unsigned packs(unsigned channels) const {
     return (channels + capacity - 1) / capacity;
@@ -34,7 +36,17 @@ struct Kernel {
   std::vector<double> weights, bias;
 };
 
-enum class Sampling { direct, stride2, average_pool };
+// Compact layouts fold zero-padded 3x3 spatial gathers into the DFT axes.
+enum class Sampling {
+  direct,
+  stride2,
+  average_pool,
+  window,
+  window_stride2,
+  // Real-valued convolutions only. CtS projects out the imaginary wrap.
+  spectral_rows,
+  stride2_pad_columns
+};
 
 struct PreparedTensor {
   Layout source, output;
@@ -83,14 +95,18 @@ private:
   struct Prefix {
     std::shared_ptr<const poseidon::LinearMatrixGroup> y, x;
   };
-  using PrefixKey = std::tuple<unsigned, unsigned, Sampling, unsigned>;
-  using AxisKey = std::tuple<unsigned, unsigned, Sampling, unsigned, bool>;
+  using PrefixKey =
+      std::tuple<unsigned, unsigned, unsigned, Sampling, unsigned>;
+  using AxisKey =
+      std::tuple<unsigned, unsigned, unsigned, Sampling, unsigned, bool>;
   std::map<PrefixKey, Prefix> prefixes_;
   std::map<AxisKey, std::shared_ptr<const poseidon::LinearMatrixGroup>> axes_;
-  std::set<unsigned> tail_sides_;
+  std::set<unsigned> tail_slices_;
   std::vector<std::unique_ptr<Worker>> workers_;
   const poseidon::PoseidonContext &context_;
   double scale_;
+  // With just one spatial transform there is no outer parallelism.
+  std::unique_ptr<ParallelDft> single_axis_dft_;
 };
 
 class Head {

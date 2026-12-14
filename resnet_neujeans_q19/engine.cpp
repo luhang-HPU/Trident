@@ -20,20 +20,24 @@ unsigned bit_reverse(unsigned value, unsigned bits) {
   return out;
 }
 
-Layout::Layout(unsigned n, unsigned h0) : log_n(n), h(h0) {
+Layout::Layout(unsigned n, unsigned h0, Border border) : log_n(n), h(h0) {
   if (n < 8 || n > 16 || h < 2 || h > 112)
     throw std::invalid_argument("unsupported CinS geometry");
-  width = std::bit_ceil(h + 1);
+  if (border != Border::padded && !std::has_single_bit(h))
+    throw std::invalid_argument("compact CinS requires a power-of-two side");
+  width = std::bit_ceil(h + (border != Border::compact));
   log_width = std::countr_zero(width);
-  slice = width * width;
+  height = border == Border::pad_columns ? h : width;
+  log_height = std::countr_zero(height);
+  slice = height * width;
   slots = 1u << (n - 1);
   capacity = slots / slice;
   if (!capacity)
     throw std::invalid_argument("one spatial slice exceeds the ring capacity");
 }
 unsigned Layout::slot(unsigned ch, unsigned y, unsigned x) const {
-  return ch * slice + bit_reverse(x, log_width) * width +
-         bit_reverse(y, log_width);
+  return ch * slice + bit_reverse(x, log_width) * height +
+         bit_reverse(y, log_height);
 }
 unsigned Layout::count(unsigned channels, unsigned pack) const {
   return std::min(capacity, channels - pack * capacity);
@@ -82,7 +86,40 @@ void entry(Diagonals &m, unsigned n, unsigned row, unsigned col,
   d[row] += value;
 }
 
+bool windowed(Sampling mode) {
+  return mode == Sampling::window || mode == Sampling::window_stride2;
+}
+
+// The first branch is the centre, also used by either kind of shortcut.
+constexpr int offsets[] = {0, -1, 1};
+
+bool strided(Sampling mode) {
+  return mode == Sampling::stride2 || mode == Sampling::stride2_pad_columns;
+}
+
+unsigned column_branches(Sampling mode) {
+  return windowed(mode) || mode == Sampling::spectral_rows ? 3 : 2;
+}
+
 Layout output_layout(Layout input, Sampling sampling) {
+  if (sampling == Sampling::stride2_pad_columns) {
+    if (input.h % 2)
+      throw std::invalid_argument("downsampling requires an even side");
+    return Layout(input.log_n, input.h / 2, Layout::Border::pad_columns);
+  }
+  if (sampling == Sampling::spectral_rows) {
+    if (input.width != input.h)
+      throw std::invalid_argument("row spectra require compact input");
+    return input;
+  }
+  if (windowed(sampling) != (input.width == input.h))
+    throw std::invalid_argument(
+        "CinS sampling does not match its border layout");
+  if (windowed(sampling)) {
+    if (sampling == Sampling::window)
+      return input;
+    return Layout(input.log_n, input.h / 2, Layout::Border::compact);
+  }
   if (sampling == Sampling::direct)
     return input;
   if (input.h % 2)
@@ -92,7 +129,11 @@ Layout output_layout(Layout input, Sampling sampling) {
 }
 
 unsigned lanes(Sampling sampling, unsigned width) {
-  return sampling == Sampling::stride2 && width > 1 ? 4u : 1u;
+  if (windowed(sampling) && width == 3)
+    return 9;
+  if (sampling == Sampling::spectral_rows && width == 3)
+    return 3;
+  return strided(sampling) && width > 1 ? 4u : 1u;
 }
 
 template <class F>
@@ -100,7 +141,10 @@ void samples(Sampling mode, unsigned y, unsigned parity, unsigned h, F f) {
   int first = y;
   unsigned size = 1;
   double factor = 1.;
-  if (mode == Sampling::stride2)
+  if (windowed(mode) || mode == Sampling::spectral_rows)
+    first =
+        int(y) * (mode == Sampling::window_stride2 ? 2 : 1) + offsets[parity];
+  else if (strided(mode))
     first = 2 * y + parity;
   else if (mode == Sampling::average_pool) {
     first = 2 * int(y) - 1;
@@ -120,19 +164,19 @@ Diagonals vertical(const Layout &a, const Layout &b, unsigned count,
                    Sampling mode, unsigned parity, const Diagonals &factor) {
   Diagonals raw;
   for (const auto &[rotation, d] : factor)
-    for (unsigned y = 0; y < b.width; ++y) {
+    for (unsigned y = 0; y < b.height; ++y) {
       const auto entry_value = d[y];
       if (entry_value == Complex{})
         continue;
-      const auto coeff = (y + rotation) & (b.width - 1);
-      const unsigned logical_y = bit_reverse(coeff, b.log_width);
+      const auto coeff = (y + rotation) & (b.height - 1);
+      const unsigned logical_y = bit_reverse(coeff, b.log_height);
       if (logical_y >= b.h)
         continue;
       samples(mode, logical_y, parity, a.h, [&](unsigned source, double gain) {
         for (unsigned c = 0; c < count; ++c)
           for (unsigned x = 0; x < a.h; ++x) {
             const unsigned intermediate =
-                c * a.slice + bit_reverse(x, a.log_width) * a.width + y;
+                c * a.slice + bit_reverse(x, a.log_width) * a.height + y;
             entry(raw, a.slots, intermediate, a.slot(c, source, x),
                   entry_value * gain);
           }
@@ -149,16 +193,16 @@ Diagonals horizontal(const Layout &a, const Layout &b, unsigned count,
       if (d[row] == Complex{})
         continue;
       const unsigned src = (row + rotation) & (b.slots - 1);
-      if (src / b.slice != row / b.slice || src % b.width != row % b.width)
+      if (src / b.slice != row / b.slice || src % b.height != row % b.height)
         throw std::logic_error("horizontal DFT factor is not slice-local");
       const unsigned logical_x =
-          bit_reverse((src % b.slice) / b.width, b.log_width);
+          bit_reverse((src % b.slice) / b.height, b.log_width);
       if (logical_x >= b.h)
         continue;
       samples(mode, logical_x, parity, a.h, [&](unsigned x, double gain) {
         const unsigned intermediate = (row / b.slice) * a.slice +
-                                      bit_reverse(x, a.log_width) * a.width +
-                                      row % b.width;
+                                      bit_reverse(x, a.log_width) * a.height +
+                                      row % b.height;
         entry(raw, b.slots, row, intermediate, d[row] * gain);
       });
     }
@@ -200,11 +244,26 @@ struct SpectralTap {
 
 std::vector<SpectralTap> taps(Layout layout, const Roots &roots, unsigned width,
                               Sampling mode, unsigned lane) {
+  // On compact slices the prefix already gathered (y+dy,x+dx), with
+  // out-of-bounds entries omitted. Only the channel weights remain.
+  if (windowed(mode)) {
+    const unsigned index =
+        width == 1 ? 0 : 3 * (1 + offsets[lane / 3]) + 1 + offsets[lane % 3];
+    return {{index, std::vector<Complex>(layout.slice, 1.)}};
+  }
   std::vector<SpectralTap> result;
   for (unsigned j = 0; j < width * width; ++j) {
     int dy = int(j / width) - int(width / 2),
         dx = int(j % width) - int(width / 2);
-    if (mode == Sampling::stride2) {
+    // In a slice of length M the transform realizes Y^M = i. For
+    // real inputs, a row that crosses either end contributes only +/-i
+    // times its value. CtS projects to the real half before activation.
+    // Columns must still be gathered without wrap, or padded explicitly.
+    if (mode == Sampling::spectral_rows) {
+      if (dx != offsets[lane])
+        continue;
+      dx = 0;
+    } else if (strided(mode)) {
       const int py = lane / 2, px = lane % 2;
       if (((dy + 2) & 1) != py || ((dx + 2) & 1) != px)
         continue;
@@ -214,8 +273,9 @@ std::vector<SpectralTap> taps(Layout layout, const Roots &roots, unsigned width,
     const int shift = -(dy * int(layout.width) + dx);
     auto &tap =
         result.emplace_back(SpectralTap{j, std::vector<Complex>(layout.slice)});
-    const unsigned pos = bit_reverse(
-        (shift + int(layout.slice)) % int(layout.slice), 2 * layout.log_width);
+    const unsigned pos =
+        bit_reverse((shift + int(layout.slice)) % int(layout.slice),
+                    layout.log_height + layout.log_width);
     tap.values[pos] = shift < 0 ? Complex(0., -1.) : Complex(1., 0.);
     forward(tap.values, roots, 0);
   }
@@ -256,7 +316,7 @@ Diagonals fused(Layout a, Layout b, unsigned ip, unsigned op,
     }
     if (!nonzero)
       continue;
-    forward(column, roots, 2 * b.log_width);
+    forward(column, roots, b.log_height + b.log_width);
     for (unsigned row = 0; row < b.slots; ++row)
       entry(raw, b.slots, row, i * b.slice + row % b.slice, column[row] * gain);
   }
@@ -287,9 +347,10 @@ Plaintext q0_bias(const Layout &layout, unsigned count, unsigned pack,
 
 Engine::Engine(const PoseidonContext &context, unsigned threads)
     : context_(context), scale_(context.parameters_literal()->scale()) {
-  if (!threads || threads > 48 ||
-      context.parameters_literal()->q().size() != 19)
-    throw std::invalid_argument("CinS engine requires Q19 and 1..48 workers");
+  const auto q_count = context.parameters_literal()->q().size();
+  if (!threads || threads > 48 || (q_count != 19 && q_count != 20))
+    throw std::invalid_argument(
+        "CinS engine requires Q19 or Q20 and 1..48 workers");
   for (unsigned i = 0; i < threads; ++i)
     workers_.push_back(std::make_unique<Worker>(context));
 }
@@ -297,20 +358,24 @@ Engine::Engine(const PoseidonContext &context, unsigned threads)
 void Engine::prepare(Layout a, unsigned channels, Sampling mode,
                      unsigned kernel_width) {
   const Layout b = output_layout(a, mode);
-  tail_sides_.insert(b.h);
+  if ((mode == Sampling::spectral_rows || a.height != a.width) &&
+      !single_axis_dft_ && workers() > 1)
+    single_axis_dft_ = std::make_unique<ParallelDft>(context_, workers());
+  tail_slices_.insert(b.slice);
+  const unsigned axis = column_branches(mode);
   std::set<unsigned> counts;
   for (unsigned p = 0; p < a.packs(channels); ++p)
     counts.insert(a.count(channels, p));
   // The first two factors are the intra-slice butterflies. The remaining
   // channel butterflies are generated with the kernel at evaluation time.
-  std::vector<unsigned> splits{b.log_width, b.log_width};
-  const unsigned channel_bits = b.log_n - 1 - 2 * b.log_width;
+  std::vector<unsigned> splits{b.log_height, b.log_width};
+  const unsigned channel_bits = b.log_n - 1 - b.log_height - b.log_width;
   if (channel_bits)
     splits.push_back(channel_bits);
   bool missing = false;
   for (auto count : counts)
     for (unsigned i = 0; i < lanes(mode, kernel_width); ++i)
-      missing |= !prefixes_.contains({a.h, count, mode, i});
+      missing |= !prefixes_.contains({a.h, a.slice, count, mode, i});
   if (!missing)
     return;
   HomomorphicDFTMatrixLiteral literal(
@@ -319,21 +384,21 @@ void Engine::prepare(Layout a, unsigned channels, Sampling mode,
   auto raw = literal.gen_matrices();
   for (unsigned count : counts)
     for (unsigned i = 0; i < lanes(mode, kernel_width); ++i) {
-      PrefixKey key{a.h, count, mode, i};
+      PrefixKey key{a.h, a.slice, count, mode, i};
       if (prefixes_.contains(key))
         continue;
-      auto &y = axes_[{a.h, count, mode, i / 2, false}];
-      auto &x = axes_[{a.h, count, mode, i % 2, true}];
+      auto &y = axes_[{a.h, a.slice, count, mode, i / axis, false}];
+      auto &x = axes_[{a.h, a.slice, count, mode, i % axis, true}];
       if (!y) {
         auto matrix = std::make_shared<LinearMatrixGroup>();
         group(*matrix, worker(0).encoder,
-              vertical(a, b, count, mode, i / 2, raw[0]), 3);
+              vertical(a, b, count, mode, i / axis, raw[0]), 3);
         y = matrix;
       }
       if (!x) {
         auto matrix = std::make_shared<LinearMatrixGroup>();
         group(*matrix, worker(0).encoder,
-              horizontal(a, b, count, mode, i % 2, raw[1]), 2);
+              horizontal(a, b, count, mode, i % axis, raw[1]), 2);
         x = matrix;
       }
       prefixes_.emplace(key, Prefix{y, x});
@@ -344,13 +409,14 @@ std::set<int> Engine::rotations() const {
   std::set<int> steps;
   for (const auto &[key, axis] : axes_)
     steps.insert(axis->rot_index().begin(), axis->rot_index().end());
-  for (auto h : tail_sides_) {
-    Layout b(context_.parameters_literal()->log_n(), h);
-    const unsigned baby = baby_channels(b.capacity);
+  for (auto slice : tail_slices_) {
+    const unsigned capacity =
+        (1u << context_.parameters_literal()->log_slots()) / slice;
+    const unsigned baby = baby_channels(capacity);
     for (unsigned i = 1; i < baby; ++i)
-      steps.insert(i * b.slice);
-    for (unsigned i = baby; i < b.capacity; i += baby)
-      steps.insert(i * b.slice);
+      steps.insert(i * slice);
+    for (unsigned i = baby; i < capacity; i += baby)
+      steps.insert(i * slice);
   }
   return steps;
 }
@@ -366,17 +432,21 @@ PreparedTensor Engine::prefix(const Tensor &input, Sampling mode,
     require_level(c, 3, scale_, "CinS input");
   const unsigned lp = lanes(mode, width), nip = input.packs.size();
   const unsigned np = nip * lp;
-  std::vector<Ct> verticals(nip * ((lp + 1) / 2)), partials(np);
-  const unsigned vertical_count = (lp + 1) / 2;
+  const unsigned axis = column_branches(mode);
+  const unsigned vertical_count = (lp + axis - 1) / axis;
+  std::vector<Ct> verticals(nip * vertical_count), partials(np);
   resnet20_parallel_workers(
       std::min(workers(), unsigned(verticals.size())), [&](unsigned w) {
         for (unsigned j = w; j < verticals.size();
              j += std::min(workers(), unsigned(verticals.size()))) {
           const unsigned p = j / vertical_count,
-                         lane = 2 * (j % vertical_count);
-          const auto &prefix =
-              prefixes_.at({a.h, a.count(input.channels, p), mode, lane});
-          worker(w).dft.evaluate(input.packs[p], *prefix.y, verticals[j], keys);
+                         lane = axis * (j % vertical_count);
+          const auto &prefix = prefixes_.at(
+              {a.h, a.slice, a.count(input.channels, p), mode, lane});
+          auto &dft = verticals.size() == 1 && single_axis_dft_
+                          ? *single_axis_dft_
+                          : worker(w).dft;
+          dft.evaluate(input.packs[p], *prefix.y, verticals[j], keys);
           require_level(verticals[j], 2, scale_, "vertical transform");
         }
       });
@@ -385,9 +455,11 @@ PreparedTensor Engine::prefix(const Tensor &input, Sampling mode,
     for (unsigned j = w; j < np; j += pw) {
       const unsigned p = j / lp, lane = j % lp;
       const auto &prefix =
-          prefixes_.at({a.h, a.count(input.channels, p), mode, lane});
-      worker(w).dft.evaluate(verticals[p * vertical_count + lane / 2],
-                             *prefix.x, partials[j], keys);
+          prefixes_.at({a.h, a.slice, a.count(input.channels, p), mode, lane});
+      auto &dft =
+          np == 1 && single_axis_dft_ ? *single_axis_dft_ : worker(w).dft;
+      dft.evaluate(verticals[p * vertical_count + lane / axis], *prefix.x,
+                   partials[j], keys);
       require_level(partials[j], 1, scale_, "horizontal transform");
     }
   });
