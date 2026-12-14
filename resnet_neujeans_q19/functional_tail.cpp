@@ -19,21 +19,25 @@ Bootstrap::Bootstrap(const PoseidonContext &context, CKKSEncoder &encoder,
       scale_(context.parameters_literal()->scale()),
       bootstrap_scale_(bootstrap_scale), threads_(workers) {
   const auto &params = *context_.parameters_literal();
-  if (params.q().size() != 19 || params.q0_level() || !workers || workers > 48)
-    throw std::invalid_argument("invalid Q19 functional bootstrap context");
+  const unsigned q_count = params.q().size();
+  if ((q_count != 19 && q_count != 20) || params.q0_level() || !workers || workers > 48)
+    throw std::invalid_argument("invalid functional bootstrap context");
+  const unsigned top = q_count - 1;
+  const unsigned depth = top - 16; // The fixed D31 carrier starts at L16.
   HomomorphicDFTMatrixLiteral c2s(encode, params.log_n(), params.log_slots(),
-                                  18, {1, 1}, true, 1. / 12., false, 2);
+                                  top, std::vector<std::uint32_t>(depth, 1),
+                                  true, 1. / 12., false, 2);
   auto raw = c2s.gen_matrices();
   c2s_.set_step(1);
-  c2s_.data().resize(2);
+  c2s_.data().resize(depth);
   const double alignment =
-      std::sqrt(bootstrap_scale_ / double(params.q()[0].value()));
-  for (unsigned j = 0; j < 2; ++j) {
+      std::pow(bootstrap_scale_ / double(params.q()[0].value()), 1. / depth);
+  for (unsigned j = 0; j < depth; ++j) {
     for (auto &[key, diagonal] : raw[j])
       for (auto &v : diagonal)
         v *= alignment;
     gen_linear_transform_bsgs(c2s_.data()[j], c2s_.rot_index(), encoder, raw[j],
-                              18 - j, double(params.q()[18 - j].value()), 2,
+                              top - j, double(params.q()[top - j].value()), 2,
                               params.log_slots());
   }
 
@@ -99,7 +103,7 @@ Tensor Bootstrap::evaluate(Tensor tensor, const FunctionalReluSite &site,
       Ct raised;
       raiser.mod_raise(ephemeral, raised);
       raised.scale() = bootstrap_scale_;
-      require_level(raised, 18, bootstrap_scale_, "mod raise");
+      require_level(raised, params.q().size() - 1, bootstrap_scale_, "mod raise");
       raised = encapsulation_.to_main(raised);
       worker.dft.evaluate(raised, c2s_, value, keys);
       Ct conjugate;

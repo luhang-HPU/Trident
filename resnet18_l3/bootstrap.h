@@ -16,7 +16,8 @@ inline constexpr double kBootstrapScale = 274877906944.0; // 2^38
 
 std::vector<std::uint32_t> q_bits();
 std::vector<std::uint32_t> p_bits(unsigned log_n);
-PoseidonRuntime make_runtime(unsigned log_n = 15, unsigned fixture_p_count = 0);
+PoseidonRuntime make_runtime(unsigned log_n = 15, unsigned fixture_p_count = 0,
+                             const std::vector<std::uint32_t> &q_chain = q_bits());
 void require_state(const poseidon::Ciphertext &cipher, unsigned level, const char *operation,
                    double scale = kScale);
 

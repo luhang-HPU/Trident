@@ -14,7 +14,9 @@ inline constexpr unsigned kTopLevel = 18;
 inline constexpr double kScale = 1099511627776.0; // 2^40
 
 std::vector<std::uint32_t> q_bits();
-PoseidonRuntime make_runtime(unsigned log_n = 15);
+PoseidonRuntime make_runtime(unsigned log_n = 15,
+                             const std::vector<std::uint32_t> &q_chain = q_bits(),
+                             unsigned p_count = 1);
 void require_state(const poseidon::Ciphertext &cipher, unsigned level, const char *operation);
 
 class Bootstrap {

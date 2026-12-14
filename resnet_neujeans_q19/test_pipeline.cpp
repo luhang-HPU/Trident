@@ -87,10 +87,10 @@ int main(int argc, char **argv) try {
   std::cout << std::unitbuf;
   constexpr unsigned n = 10;
 #ifdef NEUJEANS_RESNET18
-  auto runtime = trident::resnet18_l3::make_runtime(
+  auto runtime = make_runtime(
       n, argc == 2 ? std::stoul(argv[1]) : 2);
 #else
-  auto runtime = make_runtime(n);
+  auto runtime = make_runtime(n, argc == 2 ? std::stoul(argv[1]) : 1);
 #endif
   const auto &keys = runtime.galois_keys;
   const unsigned ci = 3, cm = 9, co = 35;
@@ -199,7 +199,7 @@ int main(int argc, char **argv) try {
     logit_error = std::max(logit_error, std::abs(decoded[i] - expected[i]));
   }
   check(logit_error < 1e-3, "classifier mismatch");
-  std::cout << "PASS Q19 spatial prefix and S2K, pool, direct/stride2, q0 "
+  std::cout << "PASS " << name << " spatial prefix and S2K, pool, direct/stride2, q0 "
                "residual, L3 bootstrap"
             << " max_activation_error=" << maximum
             << " logit_error=" << logit_error << '\n';

@@ -225,7 +225,8 @@ public:
       }
       ++sites;
       packs += input.packs.size();
-      return timed(label + " bootstrap L0->L18->L3", [&] {
+      const auto top = runtime_.context.parameters_literal()->q().size() - 1;
+      return timed(label + " bootstrap L0->L" + std::to_string(top) + "->L3", [&] {
         return bootstrap_.evaluate(std::move(input), site, runtime_.relin_keys,
                                    keys);
       });
@@ -416,7 +417,7 @@ int main(int argc, char **argv) try {
     const std::string_view option(argv[i]);
     if (option == "--log-n") {
       const auto value = number(argv[i + 1]);
-      if (value != 15 && (!basic_block || value != 16))
+      if (value != 15 && value != 16)
         throw std::invalid_argument("unsupported logN for this model");
       log_n = value;
     } else if (option == "--functional-profile")

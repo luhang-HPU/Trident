@@ -24,7 +24,8 @@ std::vector<std::uint32_t> p_bits(unsigned log_n) {
     return std::vector<std::uint32_t>(log_n == 16 ? 5 : 2, 49);
 }
 
-PoseidonRuntime make_runtime(unsigned log_n, unsigned fixture_p_count) {
+PoseidonRuntime make_runtime(unsigned log_n, unsigned fixture_p_count,
+                             const std::vector<std::uint32_t> &q_chain) {
     if (log_n < 8 || log_n > 16)
         throw std::invalid_argument("unsupported ResNet18 L3 ring dimension");
     auto special_bits = p_bits(log_n);
@@ -39,7 +40,7 @@ PoseidonRuntime make_runtime(unsigned log_n, unsigned fixture_p_count) {
     // lists above for N=65536, as in the original compact profile.
     ParametersLiteral params(CKKS, log_n, log_n - 1, 35, 0, 0, 0, {}, {},
                              log_n == 15 ? sec_level_type::tc128 : sec_level_type::none);
-    params.set_log_modulus(q_bits(), special_bits);
+    params.set_log_modulus(q_chain, special_bits);
     auto context = factory->create_poseidon_context(params);
     if (context.key_switch_variant() != HYBRID)
         throw std::logic_error("ResNet18 L3 requires HYBRID");

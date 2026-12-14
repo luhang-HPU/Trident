@@ -1,4 +1,5 @@
 #include "sparse_encapsulation.h"
+#include "poseidon/key/keyswitch_hybrid.h"
 #include "poseidon/basics/randomtostd.h"
 #include "poseidon/basics/util/ntt.h"
 #include "poseidon/basics/util/rlwe.h"
@@ -122,7 +123,9 @@ Ciphertext SparseEncapsulation::to_main(const Ciphertext &input) const {
         input.level() != context_.parameters_literal()->q().size() - 1)
         throw std::invalid_argument("decapsulation must run immediately after ModRaise");
     Ciphertext output;
-    KSwitchBV switcher(context_);
-    switcher.switch_key(input, return_key_, output);
+    if (context_.key_switch_variant() == HYBRID)
+        KSwitchHybrid(context_).switch_key(input, return_key_, output);
+    else
+        KSwitchBV(context_).switch_key(input, return_key_, output);
     return output;
 }

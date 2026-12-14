@@ -19,17 +19,17 @@ std::vector<std::uint32_t> q_bits() {
     return bits;
 }
 
-PoseidonRuntime make_runtime(unsigned log_n) {
-    if (log_n < 8 || log_n > 15)
+PoseidonRuntime make_runtime(unsigned log_n, const std::vector<std::uint32_t> &q_chain, unsigned p_count) {
+    if (log_n < 8 || log_n > 16 || (p_count != 1 && p_count != 5))
         throw std::invalid_argument("unsupported ResNet50 L3 ring dimension");
     auto *factory = PoseidonFactory::get_instance();
     factory->set_device_type(DEVICE_SOFTWARE);
     ParametersLiteral params(CKKS, log_n, log_n - 1, 40, 0, 0, 0, {}, {},
                              log_n == 15 ? sec_level_type::tc128 : sec_level_type::none);
-    params.set_log_modulus(q_bits(), {51});
+    params.set_log_modulus(q_chain, std::vector<std::uint32_t>(p_count, 51));
     auto context = factory->create_poseidon_context(params);
-    if (context.key_switch_variant() != BV)
-        throw std::logic_error("ResNet50 L3 requires BV/P1");
+    if (context.key_switch_variant() != (p_count == 1 ? BV : HYBRID))
+        throw std::logic_error("unexpected ResNet50 key-switching variant");
     auto evaluator = factory->create_ckks_evaluator(context);
     KeyGenerator keys(context, sample_main_ternary_key(context));
     PublicKey public_key;
