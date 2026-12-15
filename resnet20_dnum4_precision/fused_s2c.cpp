@@ -1,6 +1,10 @@
 // CIFAR-10 ResNet20 with a compact, three-level convolution + StC.
 #include "../resnet_neujeans_q19/engine.h"
 #include "functional_bootstrap.h"
+#ifdef RESNET20_PARALLEL_HYBRID
+#include "poseidon/key/cpu_hybrid_workers.h"
+#include "poseidon/key/keyswitch_hybrid.h"
+#endif
 #include "infer_runtime.h"
 #include "parallel_keys.h"
 #include "parameter_loader.h"
@@ -94,6 +98,28 @@ PlainTensor reference(const ModelWeights &w, unsigned n, const PlainTensor &x,
                           w.bn_running_var.at(n), w.bn_weight.at(n),
                           kBatchNormEpsilon, boundary);
 }
+#ifdef RESNET20_PARALLEL_HYBRID
+// The root key is required by GaloisKeys::has_key, even for low-only steps.
+// The linear maps rotate at L1..L3, CtS at L19..L17 and conjugation at
+// L16 and L3. The other banks are never read by this Q20 circuit.
+class FusedRotationGenerator final : public KSwitchGenHybrid {
+public:
+  FusedRotationGenerator(const PoseidonContext &ctx, bool bootstrap)
+      : KSwitchGenHybrid(ctx), bootstrap_(bootstrap) {}
+  bool needs(std::size_t q) const {
+    return q == 20 || (q >= 2 && q <= 4) || (bootstrap_ && q >= 17);
+  }
+
+private:
+  void generate_one_level_key(const SecretKey &sk, util::ConstRNSIter source,
+                              const CrtContext::ContextData &level,
+                              std::vector<PublicKey> &dest) const override {
+    if (needs(level.parms().q().size()))
+      KSwitchGenHybrid::generate_one_level_key(sk, source, level, dest);
+  }
+  bool bootstrap_;
+};
+#endif
 void build_keys(PoseidonRuntime &rt, Engine &engine, Head &head,
                 const PreparedFunctionalBootstrap &boot) {
   auto canonical = [&](int step) { return step & (rt.slot_count - 1); };
@@ -106,6 +132,28 @@ void build_keys(PoseidonRuntime &rt, Engine &engine, Head &head,
         low.insert(canonical(s));
   std::cout << "bootstrap_steps=" << high.size()
             << " linear_only_steps=" << low.size() << std::endl;
+#ifdef RESNET20_PARALLEL_HYBRID
+  if (rt.context.parameters_literal()->dnum() &&
+      rt.context.parameters_literal()->q().size() == 20) {
+    auto generate_selected = [&](const std::set<int> &steps, bool bootstrap,
+                                 GaloisKeys &out) {
+      resnet20_generate_key_batches(
+          {steps.begin(), steps.end()}, resnet20_keygen_threads(), out,
+          [&](const std::vector<int> &subset, GaloisKeys &keys) {
+            FusedRotationGenerator generator(rt.context, bootstrap);
+            keys = generator.create_galois_keys(subset, rt.secret_key);
+            std::erase_if(keys.level_keys(), [&](const auto &entry) {
+              return !generator.needs(entry.first);
+            });
+          });
+    };
+    generate_selected(high, true, rt.galois_keys);
+    GaloisKeys linear;
+    generate_selected(low, false, linear);
+    resnet20_merge_key_banks(rt.galois_keys, linear);
+    return;
+  }
+#endif
   auto generate = [&](const std::vector<int> &steps, GaloisKeys &out) {
     resnet20_parallel_galois_keys(rt.context, rt.secret_key, steps,
                                   resnet20_keygen_threads(), out);
@@ -139,9 +187,9 @@ std::vector<double> decode(PoseidonRuntime &rt, const Ct &ct) {
   return out;
 }
 
-void infer(unsigned image, PoseidonRuntime &rt, const ModelWeights &w,
+Ct infer(unsigned image, PoseidonRuntime &rt, const ModelWeights &w,
            Engine &engine, Head &head, PreparedFunctionalBootstrap &boot,
-           SpatialPlan spatial, bool diagnose) {
+           SpatialPlan spatial, bool diagnose, Ct &encrypted_input) {
   auto input = read_image_slots(image, logn - 1, 1, boundary);
   auto plain = plain_input_tensor_from_image_slots(input);
   Tensor t{spatial.layout(32), 3, std::vector<Ct>(1)};
@@ -153,7 +201,9 @@ void infer(unsigned image, PoseidonRuntime &rt, const ModelWeights &w,
   Plaintext pt;
   rt.encoder.encode(slots, rt.context.crt_context()->parms_id_map().at(3),
                     rt.scale, pt);
-  rt.encryptor.encrypt(pt, t.packs[0]);
+  if (!encrypted_input.is_valid())
+    rt.encryptor.encrypt(pt, encrypted_input);
+  t.packs[0] = encrypted_input;
   const auto &keys = rt.galois_keys;
   const double phase = boot.approximation().phase;
   const double bound = boot.plan().bound;
@@ -190,10 +240,16 @@ void infer(unsigned image, PoseidonRuntime &rt, const ModelWeights &w,
               << " conv_s2c=3,2,1,0 packs=1 l1_branches=" << last_lanes
               << " linear_s=" << last_linear;
     auto start = Clock::now();
+    auto previous = start;
     boot.evaluate_from_coefficients(
         ct, ct, *rt.evaluator, rt.encoder, rt.relin_keys, keys,
-        [](const std::string &name, const Ct &v) {
+        [&](const std::string &name, const Ct &v) {
+          const auto now = Clock::now();
           std::cout << " " << name << "=" << v.level();
+          if (diagnose)
+            std::cout << " " << name << "_s="
+                      << std::chrono::duration<double>(now - previous).count();
+          previous = now;
         });
     refresh += std::chrono::duration<double>(Clock::now() - start).count();
     require_level(ct, 3, rt.scale, "activation");
@@ -269,18 +325,30 @@ void infer(unsigned image, PoseidonRuntime &rt, const ModelWeights &w,
             << " max_logit_error=" << error << " linear_s=" << linear
             << " refresh_s=" << refresh << " l1_branches=" << total_lanes
             << std::endl;
+  return logits;
 }
 } // namespace
 int main(int argc, char **argv) try {
   SpatialPlan spatial;
   bool diagnose = false;
+#ifdef RESNET20_PARALLEL_HYBRID
+  bool compare = false;
+#endif
   if (argc < 3)
-    throw std::invalid_argument("usage: resnet20_fused_s2c_32bit FIRST LAST "
-                                "[--spectral] [--diagnostics]");
+    throw std::invalid_argument(std::string("usage: ") + argv[0] +
+                                " FIRST LAST [--spectral] [--diagnostics]"
+#ifdef RESNET20_PARALLEL_HYBRID
+                                " [--compare-hybrid]"
+#endif
+    );
   for (int i = 3; i < argc; ++i) {
     const std::string_view arg(argv[i]);
     if (arg == "--spectral")
       spatial.spectral = true;
+#ifdef RESNET20_PARALLEL_HYBRID
+    else if (arg == "--compare-hybrid")
+      compare = true;
+#endif
     else if (arg == "--diagnostics")
       diagnose = true;
     else
@@ -324,9 +392,37 @@ int main(int argc, char **argv) try {
   Head head(rt.context, rt.encoder, spatial.layout(8), 64,
             weights.linear_weight, weights.linear_bias, boundary,
             engine.workers());
+  const auto key_start = Clock::now();
   build_keys(rt, engine, head, boot);
-  for (unsigned i = first; i <= last; ++i)
-    infer(i, rt, weights, engine, head, boot, spatial, diagnose);
+  std::cout << "rotation_keygen_s="
+            << std::chrono::duration<double>(Clock::now() - key_start).count()
+            << std::endl;
+  for (unsigned i = first; i <= last; ++i) {
+    Ct encrypted_input;
+#ifdef RESNET20_PARALLEL_HYBRID
+    auto run = [&](bool parallel) {
+      unsigned workers = parallel ? resnet20_bootstrap_threads() : 0;
+      std::cout << "hybrid_workers=" << workers << std::endl;
+      cpu_hybrid::WorkerScope scope(workers);
+      return infer(i, rt, weights, engine, head, boot, spatial, diagnose, encrypted_input);
+    };
+    // Alternate the order. Reuse exactly the same ciphertext and keys.
+    auto first_result = run(!compare || (i - first) % 2);
+    if (compare) {
+      auto second = run(!((i - first) % 2));
+      const auto words = first_result.size() * first_result.coeff_modulus_size() *
+                         first_result.poly_modulus_degree();
+      if (second.parms_id() != first_result.parms_id() ||
+          second.size() != first_result.size() || second.scale() != first_result.scale() ||
+          second.is_ntt_form() != first_result.is_ntt_form() ||
+          !std::equal(first_result.data(), first_result.data() + words, second.data()))
+        throw std::runtime_error("parallel HYBRID changed output ciphertext");
+      std::cout << "identical_ciphertext=1 image=" << i << std::endl;
+    }
+#else
+    infer(i, rt, weights, engine, head, boot, spatial, diagnose, encrypted_input);
+#endif
+  }
   return 0;
 } catch (const std::exception &ex) {
   std::cerr << "ERROR " << ex.what() << std::endl;

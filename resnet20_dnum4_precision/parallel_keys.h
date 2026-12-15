@@ -15,10 +15,9 @@ inline void resnet20_merge_key_banks(poseidon::KSwitchKeys &destination,
         resnet20_merge_key_banks(destination.level_keys()[entry.first], entry.second);
 }
 
-inline void resnet20_parallel_galois_keys(const poseidon::PoseidonContext &context,
-                                          const poseidon::SecretKey &secret,
-                                          const std::vector<int> &steps, unsigned workers,
-                                          poseidon::GaloisKeys &destination)
+template <class Generate>
+inline void resnet20_generate_key_batches(const std::vector<int> &steps, unsigned workers,
+                                         poseidon::GaloisKeys &destination, Generate generate)
 {
     workers = std::max(1u, std::min<unsigned>(workers, steps.size()));
     std::vector<poseidon::GaloisKeys> partial(workers);
@@ -28,12 +27,21 @@ inline void resnet20_parallel_galois_keys(const poseidon::PoseidonContext &conte
                                   std::vector<int> subset;
                                   for (size_t i = w; i < steps.size(); i += workers)
                                       subset.push_back(steps[i]);
-                                  // Each generator owns its secret-power buffers and independent
-                                  // PRNG state.
-                                  poseidon::KeyGenerator generator(context, secret);
-                                  generator.create_galois_keys(subset, partial[w]);
+                                  generate(subset, partial[w]);
                               });
     destination = {};
     for (auto &batch : partial)
         resnet20_merge_key_banks(destination, batch);
+}
+
+inline void resnet20_parallel_galois_keys(const poseidon::PoseidonContext &context,
+                                          const poseidon::SecretKey &secret,
+                                          const std::vector<int> &steps, unsigned workers,
+                                          poseidon::GaloisKeys &destination)
+{
+    resnet20_generate_key_batches(steps, workers, destination, [&](const auto &subset, auto &keys) {
+        // Each worker owns an independent generator.
+        poseidon::KeyGenerator generator(context, secret);
+        generator.create_galois_keys(subset, keys);
+    });
 }

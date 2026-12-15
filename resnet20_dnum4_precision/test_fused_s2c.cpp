@@ -2,6 +2,9 @@
 // operations on a small insecure fixture. The network uses N=32768.
 #include "../resnet_neujeans_q19/engine.h"
 #include "functional_bootstrap.h"
+#ifdef RESNET20_PARALLEL_HYBRID
+#include "poseidon/key/cpu_hybrid_workers.h"
+#endif
 #include "poseidon/decryptor.h"
 #include "poseidon/encryptor.h"
 #include "poseidon/factory/poseidon_factory.h"
@@ -14,9 +17,12 @@ using namespace trident;
 using namespace trident::neujeans_q19;
 
 int main() try {
+#ifdef RESNET20_PARALLEL_HYBRID
+  cpu_hybrid::WorkerScope budget(2);
+#endif
   constexpr unsigned n = 10;
   FunctionalBootstrapPlan plan;
-  ParametersLiteral params(CKKS, n, n - 1, 32, 0, 0, 0, {}, {},
+  ParametersLiteral params(CKKS, n, n - 1, resnet20_dnum4::application_scale_bits, 0, 0, 0, {}, {},
                            sec_level_type::none);
   params.set_log_modulus(plan.modulus_bits(), resnet20_dnum4::p_bits());
   params.set_adaptive_dnum();

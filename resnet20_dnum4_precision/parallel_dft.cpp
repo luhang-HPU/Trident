@@ -1,4 +1,7 @@
 #include "parallel_dft.h"
+#ifdef RESNET20_PARALLEL_HYBRID
+#include "poseidon/key/cpu_hybrid_workers.h"
+#endif
 #include "parallel_utils.h"
 #include "poseidon/advance/homomorphic_linear_transform.h"
 #include "poseidon/factory/poseidon_factory.h"
@@ -65,9 +68,16 @@ void ParallelDft::evaluate(const Ciphertext &input,
     std::vector<std::pair<int, std::vector<int>>> groups(index.begin(),
                                                          index.end());
     std::vector<Ciphertext> partial(groups.size());
-    resnet20_parallel_workers(nw, [&](unsigned w) {
+    const auto group_workers = std::min<unsigned>(nw, groups.size());
+#ifdef RESNET20_PARALLEL_HYBRID
+    const auto budget = cpu_hybrid::WorkerScope::current();
+#endif
+    resnet20_parallel_workers(group_workers, [&](unsigned w) {
+#ifdef RESNET20_PARALLEL_HYBRID
+      cpu_hybrid::WorkerScope group_budget(budget / group_workers);
+#endif
       auto &evaluator = *evaluators_[w];
-      for (size_t j = w; j < groups.size(); j += nw) {
+      for (size_t j = w; j < groups.size(); j += group_workers) {
         Ciphertext sum;
         for (int baby : groups[j].second) {
           const auto &value = baby ? rotated.at(lookup.at(baby)) : current;

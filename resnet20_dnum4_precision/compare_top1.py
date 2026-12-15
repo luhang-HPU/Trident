@@ -24,7 +24,7 @@ def ranking(values):
     return best, values[best] - values[second]
 
 
-def read_pair(path, image, reference=None):
+def read_pair(path, image, reference=None, scale_bits=32):
     text = path.read_text()
     if int(field(text, 'image_id')) != image:
         raise ValueError('image ID mismatch')
@@ -35,10 +35,14 @@ def read_pair(path, image, reference=None):
                ('degree=31', 'carrier_degree=23', 'bound=1', 'dft_depth=2', 'cts_depth=3')):
         raise ValueError('unexpected activation or DFT configuration')
     q, p = (list(map(int, field(text, key).split())) for key in ('Q_primes', 'P_primes'))
-    if [x.bit_length() for x in q] != [32, 25, 24, 24] + [32]*16 or [x.bit_length() for x in p] != [40]*5:
+    expected_q, expected_p = {
+        32: ([32, 25, 24, 24] + [32]*16, [40]*5),
+        36: ([36, 25, 25, 25] + [36]*16, [38]*5),
+    }[scale_bits]
+    if [x.bit_length() for x in q] != expected_q or [x.bit_length() for x in p] != expected_p:
         raise ValueError('unexpected Q/P bit sizes')
     ckks = field(text, 'ckks_config').split(', ')
-    if 'log_scale=32' not in ckks or 'bootstrap_scaling_log=32' not in ckks:
+    if f'log_scale={scale_bits}' not in ckks or f'bootstrap_scaling_log={scale_bits}' not in ckks:
         raise ValueError('wrong scale')
     validate_keyswitch_contract(text, 'adaptive_dnum_dynamic_p', q_count=20)
     stages = re.findall(r'^functional_stage site=(\d+) part=(\w+) level=(\d+)', text, re.M)
@@ -70,6 +74,7 @@ def main():
     parser.add_argument('logs', type=Path)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--count', type=int, default=30)
+    parser.add_argument('--scale-bits', type=int, choices=(32, 36), default=32)
     parser.add_argument('--reference', type=Path, help='optional independent FP64 reference JSON')
     args = parser.parse_args()
     if args.count < 1:
@@ -78,11 +83,11 @@ def main():
     pairs = []
     moduli = None
     for i in range(args.count):
-        files = list(args.logs.glob(f'resnet20_cifar10_image{i}_*_dnum4_q20_32bit_*.txt'))
+        files = list(args.logs.glob(f'resnet20_cifar10_image{i}_*_dnum4_q20_{args.scale_bits}bit_*.txt'))
         if len(files) != 1:
             raise ValueError(f'image {i} has {len(files)} traces, expected one')
         try:
-            row, primes = read_pair(files[0], i, reference)
+            row, primes = read_pair(files[0], i, reference, args.scale_bits)
         except ValueError as exc:
             raise ValueError(f'{files[0]}: {exc}') from exc
         if moduli is not None and moduli != primes:
