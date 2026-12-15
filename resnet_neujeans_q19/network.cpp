@@ -444,7 +444,10 @@ int main(int argc, char **argv) try {
       << " q_count=" << params.q().size() << " p_count=" << params.p().size()
       << " top_dnum="
       << (params.q().size() + params.p().size() - 1) / params.p().size()
-      << " threads=" << workers << "\nQ:";
+      << " threads=" << workers
+      << " key_switch=" << (runtime.context.key_switch_variant() == KeySwitchVariant::HYBRID
+                                ? "HYBRID" : "BV")
+      << "\nQ:";
   for (const auto &q : params.q())
     log << ' ' << q.value();
   log << "\nP:";

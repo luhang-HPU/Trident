@@ -63,10 +63,13 @@ inline auto make_runtime(unsigned log_n, unsigned fixture_p_count = 0) {
   auto chain = trident::resnet50_l3::q_bits();
 #ifdef NEUJEANS_Q20
   chain.push_back(44);
+  constexpr unsigned small_p = 2;
 #else
+  constexpr unsigned small_p = 1;
   if (log_n == 16) throw std::invalid_argument("ResNet50 N65536 requires Q20");
 #endif
-  const unsigned p = log_n < 15 && fixture_p_count ? fixture_p_count : (log_n == 16 ? 5 : 1);
+  const unsigned p = log_n < 15 && fixture_p_count ? fixture_p_count
+                                                  : (log_n == 16 ? 5 : small_p);
   return trident::resnet50_l3::make_runtime(log_n, chain, p);
 }
 inline auto load_weights() { return load_resnet50_parameters(); }

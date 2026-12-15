@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <string>
 
 namespace {
 using namespace poseidon;
@@ -86,12 +87,42 @@ double error(PoseidonRuntime &rt, const Tensor &tensor,
 int main(int argc, char **argv) try {
   std::cout << std::unitbuf;
   constexpr unsigned n = 10;
-#ifdef NEUJEANS_RESNET18
-  auto runtime = make_runtime(
-      n, argc == 2 ? std::stoul(argv[1]) : 2);
-#else
-  auto runtime = make_runtime(n, argc == 2 ? std::stoul(argv[1]) : 1);
+#ifndef NEUJEANS_RESNET18
+  if (argc == 2 && std::string(argv[1]) == "--parameters") {
+    auto validate = [](unsigned log_n, unsigned count, unsigned bits) {
+      auto r = make_runtime(log_n);
+      const auto &params = *r.context.parameters_literal();
+      auto expected_q = trident::resnet50_l3::q_bits();
+#ifdef NEUJEANS_Q20
+      expected_q.push_back(44);
 #endif
+      check(params.degree() == (1u << log_n), "wrong ring dimension");
+      check(params.q().size() == expected_q.size(), "wrong Q count");
+      for (unsigned i = 0; i < expected_q.size(); ++i)
+        check(params.q()[i].bit_count() == int(expected_q[i]), "wrong Q bits");
+      check(params.p().size() == count, "wrong P count");
+      for (const auto &prime : params.p())
+        check(prime.bit_count() == int(bits), "wrong P bits");
+      if (log_n == 15)
+        check(params.sec_level() == sec_level_type::tc128, "missing tc128 check");
+      const auto variant = r.context.key_switch_variant();
+      check(variant == (count == 1 ? BV : HYBRID), "wrong key switch");
+      std::cout << "PASS N=" << params.degree() << " Q=" << params.q().size()
+                << " P=" << count << " p_bits=" << bits
+                << " key_switch=" << (variant == HYBRID ? "HYBRID" : "BV")
+                << " top_dnum=" << (params.q().size() + count - 1) / count
+                << '\n';
+    };
+#ifdef NEUJEANS_Q20
+    validate(15, 2, 46);
+    validate(16, 5, 51);
+#else
+    validate(15, 1, 51);
+#endif
+    return 0;
+  }
+#endif
+  auto runtime = make_runtime(n, argc == 2 ? std::stoul(argv[1]) : 0);
   const auto &keys = runtime.galois_keys;
   const unsigned ci = 3, cm = 9, co = 35;
   const Layout start(n, 12), middle(n, 6), last(n, 3);
