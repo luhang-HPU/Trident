@@ -81,53 +81,6 @@ vector<double> read_plain_image_values(size_t image_id, double boundary)
     return image;
 }
 
-vector<double> read_image_slots(size_t image_id, long log_slots, long init_p, double boundary)
-{
-    ifstream input(data_root() / "test_values.txt");
-    if (!input.is_open())
-    {
-        throw runtime_error("failed to open ImageNet test values");
-    }
-
-    const long total_slots = 1L << log_slots;
-    vector<double> image(static_cast<size_t>(total_slots), 0.0);
-
-    double value = 0.0;
-    const size_t image_values =
-        static_cast<size_t>(kImageNetInputHeight * kImageNetInputWidth * kImageNetInputChannels);
-    if (image_values > image.size())
-    {
-        throw runtime_error(
-            "ImageNet input does not fit in one ciphertext; multi-cipher packing is required");
-    }
-    for (size_t i = 0; i < image_values * image_id; ++i)
-    {
-        if (!(input >> value))
-        {
-            throw runtime_error("failed to skip ImageNet input values");
-        }
-    }
-    for (size_t i = 0; i < image_values; ++i)
-    {
-        if (!(input >> value))
-        {
-            throw runtime_error("failed to read ImageNet input values");
-        }
-        image[i] = value;
-    }
-
-    const long base_slots = total_slots / init_p;
-    for (long i = base_slots; i < total_slots; ++i)
-    {
-        image[static_cast<size_t>(i)] = image[static_cast<size_t>(i % base_slots)];
-    }
-    for (double &slot : image)
-    {
-        slot /= boundary;
-    }
-    return image;
-}
-
 int read_image_label(size_t image_id)
 {
     ifstream input(data_root() / "test_label.txt");

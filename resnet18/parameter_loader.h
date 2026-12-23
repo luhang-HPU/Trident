@@ -22,8 +22,6 @@ struct ModelWeights
 
 std::vector<double> read_exact_values(const std::filesystem::path &path, std::size_t count);
 std::vector<double> read_plain_image_values(std::size_t image_id, double boundary);
-std::vector<double> read_image_slots(std::size_t image_id, long log_slots, long init_p,
-                                     double boundary);
 int read_image_label(std::size_t image_id);
 
 ModelWeights load_resnet18_parameters();

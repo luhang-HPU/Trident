@@ -111,14 +111,10 @@ endif()
 
 option(RESNET18 "Build ImageNet ResNet-18 for POSEIDON" ON)
 message(STATUS "RESNET18: ${RESNET18}")
-if (RESNET18)
-    add_subdirectory(resnet18)
-endif()
-
 option(RESNET50 "Build ImageNet ResNet-50 for POSEIDON" ON)
 message(STATUS "RESNET50: ${RESNET50}")
-if (RESNET50)
-    add_subdirectory(resnet50)
+if (RESNET18 OR RESNET50)
+    add_subdirectory(resnet_neujeans)
 endif()
 
 option(QWEN "Build CPU plaintext Qwen reference" ON)
